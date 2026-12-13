@@ -645,8 +645,12 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|q| (q.label().into(), Value::Quality(*q))).collect(),
         PickerKind::DirectPlay => [DirectPlayMode::Auto, DirectPlayMode::Forced, DirectPlayMode::Disabled]
             .into_iter().map(|m| (mode_label(m).into(), Value::DirectPlay(m))).collect(),
-        PickerKind::HdrOverlay => HdrOverlayBrightness::LADDER.into_iter()
-            .map(|b| (hdr_overlay_label(b).into(), Value::HdrOverlay(b))).collect(),
+        PickerKind::HdrOverlay => {
+            // A stepper, not a list: one row for the live percent, stepped with Left/Right.
+            // The label names the keys' job so the row reads as adjustable, not as a choice.
+            let current = plx_media::route::hdr_overlay_brightness();
+            vec![(format!("- {} +", hdr_overlay_label(current)), Value::HdrOverlay(current))]
+        }
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
             .map(|m| (next_episode_label(m).into(), Value::NextEpisode(m))).collect(),
         PickerKind::DeckPress => DeckPress::LADDER.into_iter()
@@ -766,12 +770,10 @@ fn mode_label(mode: DirectPlayMode) -> &'static str {
     match mode { DirectPlayMode::Auto => plx_os::i18n::msg::settings_playback_auto(), DirectPlayMode::Forced => plx_os::i18n::msg::settings_playback_forced(), DirectPlayMode::Disabled => plx_os::i18n::msg::settings_playback_disabled() }
 }
 
-fn hdr_overlay_label(brightness: HdrOverlayBrightness) -> &'static str {
-    match brightness {
-        HdrOverlayBrightness::Full => plx_os::i18n::msg::settings_playback_hdr_overlay_full(),
-        HdrOverlayBrightness::ThreeQuarters => plx_os::i18n::msg::settings_playback_hdr_overlay_three_quarters(),
-        HdrOverlayBrightness::Half => plx_os::i18n::msg::settings_playback_hdr_overlay_half(),
-    }
+/// The HDR overlay brightness as a percent read-out: the field list's row and the stepper row
+/// both show the number, never a rung name — there are no rungs any more.
+fn hdr_overlay_label(brightness: HdrOverlayBrightness) -> String {
+    format!("{}%", brightness.percent())
 }
 fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
     match mode {

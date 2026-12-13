@@ -24,7 +24,8 @@ use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
 use plx_ui::a11y::{A11y, A11yPath};
 use super::super::family::ALERT_GROUP;
 use plx_ui::decision_alert::AlertAnswers;
-use super::super::registry::ALERT;
+use super::super::registry::RepeatGate;
+use super::super::registry::{ALERT, PANEL_REPEAT_MS};
 
 /// The Direct Play *Forced* question's two answers as an accessibility id names them:
 /// `alert.cancel` and `alert.enable`.
@@ -69,6 +70,9 @@ pub struct PickerPage {
     copy: String,
     txn: Txn,
     alert: DecisionPrompt,
+    /// The cadence a held Left/Right steps the HDR overlay brightness at — the player
+    /// panels' own gate, reused rather than a second copy of it living here.
+    repeat: RepeatGate,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when it is
@@ -91,6 +95,7 @@ impl PickerPage {
                 quality: inputs.preference::<QualityPref>(), direct_play: inputs.preference::<DirectPlayModePref>(),
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true, &inputs.profile),
+            repeat: RepeatGate::IDLE,
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, plx_os::i18n::msg::settings_cancel_c(), plx_os::i18n::msg::settings_playback_enable_force_c()) };
         s.rebuild(true);
         s
@@ -123,6 +128,50 @@ impl PickerPage {
         let current = self.current();
         options_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs)
             .iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32)
+    }
+    /// Whether the HDR stepper row still shows a percent the live value has moved past. The
+    /// row's label is built from the live value at rebuild time, so a step published after
+    /// the last rebuild leaves the row stale until the next tick rebuilds it.
+    fn hdr_overlay_moved(&self) -> bool {
+        if self.state.field != PickerKind::HdrOverlay {
+            return false;
+        }
+        let live = plx_media::route::hdr_overlay_brightness();
+        !matches!(self.form.selected_id(), Some(OptionId::Choice(Value::HdrOverlay(v))) if *v == live)
+    }
+    /// Step the HDR overlay brightness one 5% rung. A fresh press steps at once; a held key
+    /// is paced by the player panels' own cadence gate, so holding Right sweeps 0 to 100 in
+    /// about two seconds instead of one step per hardware repeat. Each admitted step is
+    /// published through the ordinary Settings write, Optimistic and without a receipt, so
+    /// the overlay dims as you step and the page stays open; the durable write runs behind
+    /// it and a failure keeps the pick for the session, as any Optimistic pick does.
+    fn step_hdr_overlay(&mut self, key: Key, edge: Edge, now: u32, fx: &mut Effects<'_, InnerHost>) {
+        match edge {
+            Edge::Down => self.repeat.rearm(now),
+            Edge::Repeat => {
+                if !self.repeat.ready_every(now, PANEL_REPEAT_MS) {
+                    return;
+                }
+            }
+            Edge::Up => return,
+        }
+        let current = plx_media::route::hdr_overlay_brightness();
+        let step = HdrOverlayBrightness::STEP as i8;
+        let next = current.stepped(if key == Key::Left { -step } else { step });
+        if next == current {
+            return; // At a limit: no write, no churn.
+        }
+        self.publish_hdr_overlay_live(next, fx);
+    }
+    /// Publish an HDR step through the Settings write door without registering a receipt:
+    /// the page must stay open across steps, so there is no `Txn` pending for the write to
+    /// land on. The reply sender's answer has nowhere to land — the channel is dropped here
+    /// on purpose — and the Optimistic write's own failure line still records a write that
+    /// did not land.
+    fn publish_hdr_overlay_live(&mut self, value: HdrOverlayBrightness, fx: &mut Effects<'_, InnerHost>) {
+        let (reply, rx) = mpsc::channel();
+        drop(rx);
+        fx.push(Fx::App(AppFx::Preferences(PreferenceCmd::Choose(Choice::HdrOverlayBrightness(value), reply))));
     }
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(Header::new(RouteLayout::screen(), Some(self.state.field.parent_title()),
@@ -181,6 +230,20 @@ impl PickerPage {
     fn pick(&mut self, value: Value, fx: &mut Effects<'_, InnerHost>) {
         if let Value::IntroSkip(_, scope) | Value::CreditsSkip(_, scope) = &value {
             if *scope != self.state.shown_marker_scope || *scope == 0 { return; }
+        }
+        // The HDR overlay stepper already published every step live as it was made, so OK
+        // only leaves: at once when the stored copy already has the value, or through the
+        // ordinary save — and its receipt — when it does not, as Size does after a failed
+        // write. It never re-picks a value the row already shows.
+        if self.state.field == PickerKind::HdrOverlay {
+            if self.durable(&value) {
+                self.pop(fx);
+            } else {
+                self.commit(value, fx);
+                self.rebuild(false);
+                fx.invalidate(plx_machine::present::Provenance::Input);
+            }
+            return;
         }
         // OK on the checked row is not a change. Compared against the CANONICAL current value, so a
         // stored deprecated code (`pb`) is not rewritten to `pt-BR` on the user's account by a pick
@@ -290,8 +353,10 @@ impl Machine<InnerHost> for PickerPage {
                         } else if !had_rows && cx.focus.current.is_none() { self.focus(fx, GroupId(0)); }
                         fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session));
                     }
-                    // an optimistic pick published its value: move the checkmark now
-                    Landed::Nothing if !started && self.checked_position() != self.state.checked => {
+                    // An optimistic pick published its value: move the checkmark now. The HDR
+                    // stepper publishes the same way, without a receipt: move its row's percent
+                    // now, or the row keeps showing the percent from before the step.
+                    Landed::Nothing if !started && (self.checked_position() != self.state.checked || self.hdr_overlay_moved()) => {
                         self.rebuild(false);
                         fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session));
                     }
@@ -307,6 +372,11 @@ impl Machine<InnerHost> for PickerPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }
+            // The HDR overlay stepper has one row and no horizontal neighbour, so the engine
+            // re-delivers Left/Right to the screen at the edge: step the brightness there.
+            // Any other field's Left/Right falls through to the engine, as before.
+            ScreenEvent::Input(InputEvent { at, kind: InputKind::Key { key: key @ (Key::Left | Key::Right), edge, at_edge: true, .. }, .. })
+                if self.state.field == PickerKind::HdrOverlay => { self.step_hdr_overlay(*key, *edge, at.ms, fx); Handled::Yes }
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.writing_account() => Handled::Yes,
             _ => Handled::No,
         }

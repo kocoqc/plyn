@@ -67,7 +67,7 @@ pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionM
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Mutex;
 use std::collections::BTreeMap;
 use serde_json::Value;
@@ -1823,50 +1823,96 @@ impl UiResolution {
 /// brighter level than the same white in SDR (the HUD and the captions are graphics; the panel
 /// treats them as part of the HDR scene), so a viewer in a dark room is dazzled by the transport
 /// and the subtitles. This is how far RGB is scaled down then; it never applies to an SDR picture.
-/// Absence is `ThreeQuarters`: the overlay is dimmed to 75% in an HDR picture unless the viewer
-/// chose otherwise (`Full` turns the dim off). The factor is a plain linear multiplier on the sRGB-encoded values (alpha is untouched), which is
+/// The value is a percentage, `0..=100`, stepped by 5 in the picker; absence is `75`, the overlay
+/// dimmed to 75% in an HDR picture unless the viewer chose otherwise (`100` turns the dim off).
+/// The factor is a plain linear multiplier on the sRGB-encoded values (alpha is untouched), which is
 /// the same multiply the painter's `rgb` cascade already is.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HdrOverlayBrightness {
-    #[serde(rename = "full")]
-    Full,
-    #[default]
-    #[serde(rename = "three_quarters")]
-    ThreeQuarters,
-    #[serde(rename = "half")]
-    Half,
+///
+/// Stored as a number since the slider; the old rung spellings still parse (`"full"` is 100,
+/// `"three_quarters"` is 75, `"half"` is 50). Only the step's own rungs are reachable — a number
+/// that is not a multiple of 5 in `0..=100`, or an unknown spelling, is not a value this build
+/// ever wrote, so it fails to parse and the soft-parse wrappers read the default 75 instead,
+/// never a neighbouring value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdrOverlayBrightness(pub u8);
+
+impl Default for HdrOverlayBrightness {
+    fn default() -> Self {
+        Self(75)
+    }
+}
+
+impl Serialize for HdrOverlayBrightness {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for HdrOverlayBrightness {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Percent(u8),
+            Named(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            // Only the step's own rungs are reachable: a stored number that is not a
+            // multiple of STEP is garbage from a build that never wrote it (or a hand edit),
+            // so it fails here and the soft-parse wrappers read the default instead.
+            Raw::Percent(n) if n <= 100 && n % Self::STEP == 0 => Ok(Self(n)),
+            Raw::Percent(_) => Err(serde::de::Error::custom(
+                "hdr overlay brightness is not a 5% step in 0..=100",
+            )),
+            Raw::Named(name) => match name.as_str() {
+                "full" => Ok(Self(100)),
+                "three_quarters" => Ok(Self(75)),
+                "half" => Ok(Self(50)),
+                // A numeric string on a rung parses the same way ("80" is 80).
+                _ => name
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n <= 100 && *n % Self::STEP == 0)
+                    .map(Self)
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!(
+                            "unknown hdr overlay brightness spelling: {name}"
+                        ))
+                    }),
+            },
+        }
+    }
 }
 
 impl HdrOverlayBrightness {
-    /// Every rung, brightest first — the order the picker lists them in.
-    pub const LADDER: [HdrOverlayBrightness; 3] = [
-        HdrOverlayBrightness::Full,
-        HdrOverlayBrightness::ThreeQuarters,
-        HdrOverlayBrightness::Half,
-    ];
+    /// The step the picker moves by, in percent.
+    pub const STEP: u8 = 5;
 
-    /// An in-memory index back to a rung — out of range is the default, never a neighbouring rung, for
-    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
-    pub fn from_index(i: u8) -> HdrOverlayBrightness {
-        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    /// A percentage, clamped to `0..=100`.
+    pub fn new(percent: u8) -> Self {
+        Self(percent.min(100))
     }
 
-    pub fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&b| b == self).unwrap_or(0) as u8
+    /// One picker step from here, clamped at `0` and `100`; a step that would pass a limit
+    /// stops on it instead.
+    pub fn stepped(self, delta: i8) -> Self {
+        Self(self.0.saturating_add_signed(delta).min(100))
     }
 
-    /// The RGB multiplier this rung applies to an HDR picture's overlay, `1.0` for `Full`.
+    /// The RGB multiplier this value applies to an HDR picture's overlay, `1.0` at 100%.
     pub fn factor(self) -> f32 {
-        match self {
-            HdrOverlayBrightness::Full => 1.0,
-            HdrOverlayBrightness::ThreeQuarters => 0.75,
-            HdrOverlayBrightness::Half => 0.5,
-        }
+        self.0 as f32 / 100.0
     }
 
-    /// The rung's percentage, for its label.
+    /// The percentage, for its label.
     pub fn percent(self) -> i64 {
-        (self.factor() * 100.0).round() as i64
+        self.0 as i64
     }
 }
 

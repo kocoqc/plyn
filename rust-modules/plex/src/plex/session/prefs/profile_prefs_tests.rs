@@ -54,7 +54,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         subtitle_size: Some(SubtitleSize::Large),
         subtitle_position: Some(SubtitlePosition::HIGH),
         subtitle_font: Some(crate::plex::session::SubtitleFont::Arimo),
-        hdr_overlay_brightness: Some(HdrOverlayBrightness::Half),
+        hdr_overlay_brightness: Some(HdrOverlayBrightness(50)),
         next_episode_mode: Some(NextEpisodeMode::AfterCredits),
         skip_interval: Some(SkipInterval::Seconds30),
         instant_dpad_seeking: Some(InstantDpadSeeking::On),
@@ -392,29 +392,30 @@ fn profile_choose_never_writes_the_legacy_key() {
 }
 
 /// **#741: a picked 50% is on disk and survives the default moving from 100% to 75%.** The pick is
-/// written as the profile's OWN value (`"half"`), so the build that reads it back, whichever
-/// default it carries, shows Half; and the write is also made for 100% (no longer the skipped
-/// default) so a chosen Full is not reinterpreted as the new 75% default.
+/// written as the profile's OWN value (`50`), so the build that reads it back, whichever
+/// default it carries, shows 50%; and the write is also made for 100% (no longer the skipped
+/// default) so a chosen 100% is not reinterpreted as the new 75% default.
 #[test]
-fn a_picked_hdr_rung_is_on_disk_and_survives_the_default_changing() {
+fn a_picked_hdr_percent_is_on_disk_and_survives_the_default_changing() {
     let _g = plx_base::testlock::serial();
     let session = TempSession::new("hdr-rung-on-disk");
     let stamp = session.seated("kid", "account-token");
     let w = ProfileWrite::capture().expect("a seated profile");
     let seat = Seat::Seated { user: "kid".into(), stamp: stamp.clone() };
 
-    assert!(persist_profile_pref::<HdrOverlayBrightnessPref>(&w, HdrOverlayBrightness::Half));
+    assert!(persist_profile_pref::<HdrOverlayBrightnessPref>(&w, HdrOverlayBrightness(50)));
     // Read back from the file, as a relaunch does, not from the live cache.
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(session.path()).unwrap()).unwrap();
-    assert_eq!(raw["profile_prefs"][0]["prefs"]["hdr_overlay_brightness"], json!("half"));
-    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&stored(), &seat), HdrOverlayBrightness::Half);
+    assert_eq!(raw["profile_prefs"][0]["prefs"]["hdr_overlay_brightness"], json!(50));
+    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&stored(), &seat), HdrOverlayBrightness(50));
 
-    assert!(persist_profile_pref::<HdrOverlayBrightnessPref>(&w, HdrOverlayBrightness::Full));
+    assert!(persist_profile_pref::<HdrOverlayBrightnessPref>(&w, HdrOverlayBrightness(100)));
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(session.path()).unwrap()).unwrap();
-    assert_eq!(raw["profile_prefs"][0]["prefs"]["hdr_overlay_brightness"], json!("full"), "Full is written, not skipped as the default");
-    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&stored(), &seat), HdrOverlayBrightness::Full);
+    assert_eq!(raw["profile_prefs"][0]["prefs"]["hdr_overlay_brightness"], json!(100), "100 is written, not skipped as the default");
+    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&stored(), &seat), HdrOverlayBrightness(100));
 
-    // A file an older build (default Full, key absent for a profile that never picked) wrote.
+    // A file an older build (default Full, key absent for a profile that never picked) wrote,
+    // with the old rung spelling: "half" still reads as 50.
     let old: Preferences = serde_json::from_value(json!({
         "profile_prefs": [record("kid", STAMP, json!({ "hdr_overlay_brightness": "half" })), record("pal", STAMP, json!({}))]
     })).unwrap();
@@ -422,8 +423,8 @@ fn a_picked_hdr_rung_is_on_disk_and_survives_the_default_changing() {
     tv.prefs = old;
     let kid = Seat::Seated { user: "kid".into(), stamp: STAMP.into() };
     let pal = Seat::Seated { user: "pal".into(), stamp: STAMP.into() };
-    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&tv, &kid), HdrOverlayBrightness::Half);
-    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&tv, &pal), HdrOverlayBrightness::ThreeQuarters, "no own value: the new default");
+    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&tv, &kid), HdrOverlayBrightness(50));
+    assert_eq!(stored_effective::<HdrOverlayBrightnessPref>(&tv, &pal), HdrOverlayBrightness(75), "no own value: the new default");
 }
 
 /// An equal own value is no write (and is saved, nothing was refused); a different one is.
@@ -512,49 +513,72 @@ fn nobody_seated_captures_no_write() {
     assert!(ProfileWrite::capture().is_some());
 }
 
-/// **The HDR overlay brightness rides the same per-profile plumbing as every other rung**: it
-/// defaults to ThreeQuarters (75%, the dim on out of the box), a profile's own pick reads back and round-trips its
-/// stored spelling, a spelling this build does not know falls back to the install's value, and the
-/// factors are the plain 1.0 / 0.75 / 0.5 multipliers the picker's labels say.
+/// **The HDR overlay brightness rides the same per-profile plumbing as every other setting**: it
+/// defaults to 75% (the dim on out of the box), a profile's own pick reads back and round-trips its
+/// stored number, an old rung spelling still parses to its percent, a spelling this build does
+/// not know falls back to the install's value, and the factor is the percent over 100.
 #[test]
-fn hdr_overlay_brightness_defaults_to_three_quarters_and_round_trips() {
-    assert_eq!(HdrOverlayBrightness::default(), HdrOverlayBrightness::ThreeQuarters);
-    assert_eq!(HdrOverlayBrightnessPref::get(&Preferences::default()), HdrOverlayBrightness::ThreeQuarters);
+fn hdr_overlay_brightness_defaults_to_75_and_round_trips() {
+    assert_eq!(HdrOverlayBrightness::default(), HdrOverlayBrightness(75));
+    assert_eq!(HdrOverlayBrightnessPref::get(&Preferences::default()), HdrOverlayBrightness(75));
     assert!(
         serde_json::to_value(Preferences::default()).unwrap().get("hdr_overlay_brightness").is_none(),
         "the default is not written, so a session that never chose serializes as it always did"
     );
-    let factors: Vec<f32> = HdrOverlayBrightness::LADDER.iter().map(|b| b.factor()).collect();
-    assert_eq!(factors, [1.0, 0.75, 0.5]);
-    let percents: Vec<i64> = HdrOverlayBrightness::LADDER.iter().map(|b| b.percent()).collect();
-    assert_eq!(percents, [100, 75, 50]);
-    for b in HdrOverlayBrightness::LADDER {
-        assert_eq!(HdrOverlayBrightness::from_index(b.index()), b);
-    }
-    assert_eq!(HdrOverlayBrightness::from_index(200), HdrOverlayBrightness::ThreeQuarters);
+    assert_eq!(HdrOverlayBrightness(100).factor(), 1.0);
+    assert_eq!(HdrOverlayBrightness(75).factor(), 0.75);
+    assert_eq!(HdrOverlayBrightness(50).factor(), 0.5);
+    assert_eq!(HdrOverlayBrightness(80).percent(), 80);
 
     let legacy = Preferences::default();
     let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": "half" }))]));
     assert_eq!(
         effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
-        HdrOverlayBrightness::Half
+        HdrOverlayBrightness(50),
+        "the old rung spelling still reads as its percent"
     );
-    assert_eq!(serde_json::to_value(&p).unwrap()["profile_prefs"][0]["prefs"], json!({ "hdr_overlay_brightness": "half" }));
+    assert_eq!(serde_json::to_value(&p).unwrap()["profile_prefs"][0]["prefs"], json!({ "hdr_overlay_brightness": 50 }), "and re-serializes as a number");
     let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": "full" }))]));
     assert_eq!(
         effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
-        HdrOverlayBrightness::Full,
+        HdrOverlayBrightness(100),
         "a profile that chose 100% keeps it (it is written: the default is 75%)"
     );
-    assert_eq!(serde_json::to_value(&p).unwrap()["profile_prefs"][0]["prefs"], json!({ "hdr_overlay_brightness": "full" }));
+    assert_eq!(serde_json::to_value(&p).unwrap()["profile_prefs"][0]["prefs"], json!({ "hdr_overlay_brightness": 100 }));
+    let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": "three_quarters" }))]));
+    assert_eq!(
+        effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
+        HdrOverlayBrightness(75)
+    );
+    let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": 80 }))]));
+    assert_eq!(
+        effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
+        HdrOverlayBrightness(80),
+        "an off-ladder percent round-trips as a number"
+    );
+    assert_eq!(serde_json::to_value(&p).unwrap()["profile_prefs"][0]["prefs"], json!({ "hdr_overlay_brightness": 80 }));
     let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": "a_quarter" }))]));
     assert_eq!(
         effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
-        HdrOverlayBrightness::ThreeQuarters,
+        HdrOverlayBrightness(75),
         "an unknown spelling reads the install's value"
     );
+    let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": 150 }))]));
+    assert_eq!(
+        effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
+        HdrOverlayBrightness(75),
+        "a number outside 0..=100 reads the default, never a clamp to the top"
+    );
+    let p = prefs_with(json!([record("kid", STAMP, json!({ "hdr_overlay_brightness": -5 }))]));
+    assert_eq!(
+        effective::<HdrOverlayBrightnessPref>(&legacy, own_prefs(&p.profile_prefs, "kid", STAMP)),
+        HdrOverlayBrightness(75),
+        "a negative number reads the default too"
+    );
     let install: Preferences = serde_json::from_value(json!({ "hdr_overlay_brightness": "half" })).unwrap();
-    assert_eq!(HdrOverlayBrightnessPref::get(&install), HdrOverlayBrightness::Half);
+    assert_eq!(HdrOverlayBrightnessPref::get(&install), HdrOverlayBrightness(50));
+    let install: Preferences = serde_json::from_value(json!({ "hdr_overlay_brightness": 90 })).unwrap();
+    assert_eq!(HdrOverlayBrightnessPref::get(&install), HdrOverlayBrightness(90));
 }
 
 // ---- the chosen player HUD (a String, so a Row and not a Setting) -----------------------------

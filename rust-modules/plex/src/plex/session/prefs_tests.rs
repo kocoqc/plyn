@@ -108,7 +108,7 @@ fn every_marker_names_its_own_field() {
     check_row::<SubtitleSizePref>(SubtitleSize::Large);
     check_row::<SubtitlePositionPref>(SubtitlePosition::HIGH);
     check_row::<crate::plex::session::SubtitleFontPref>(crate::plex::session::SubtitleFont::Arimo);
-    check_row::<HdrOverlayBrightnessPref>(HdrOverlayBrightness::Half);
+    check_row::<HdrOverlayBrightnessPref>(HdrOverlayBrightness(50));
     check_row::<NextEpisodeModePref>(NextEpisodeMode::Off);
     check_row::<SkipIntervalPref>(SkipInterval::Seconds30);
     check_row::<InstantDpadSeekingPref>(InstantDpadSeeking::On);

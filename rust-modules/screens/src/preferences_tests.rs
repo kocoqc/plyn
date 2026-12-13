@@ -15,7 +15,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
         direct_play_mode: Some(DirectPlayMode::Disabled), subtitle_size: Some(SubtitleSize::Large),
         subtitle_position: Some(SubtitlePosition::HIGH), subtitle_tone: Some(SubtitleTone::Yellow),
         subtitle_font: Some(SubtitleFont::Arimo),
-        hdr_overlay_brightness: Some(HdrOverlayBrightness::Half), next_episode_mode: Some(NextEpisodeMode::Off),
+        hdr_overlay_brightness: Some(HdrOverlayBrightness(50)), next_episode_mode: Some(NextEpisodeMode::Off),
         uri_engine: Some(UriEngine::On), dolby_vision_mode: Some(DolbyVisionMode::Off),
         instant_dpad_seeking: Some(InstantDpadSeeking::On), remote_control: Some(RemoteControl::Off), ..Default::default()
     }), ..Default::default() };
@@ -26,7 +26,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
     let page_a = PreferencesPage::new(EntryId(0), Kind::Playback, &a);
     let page_b = PreferencesPage::new(EntryId(1), Kind::Playback, &b);
     assert_eq!(page_a.deck_press, DeckPress::Play);
-    assert_eq!(page_a.look, (SubtitleSize::Large, SubtitlePosition::HIGH, SubtitleTone::Yellow, SubtitleFont::Arimo, HdrOverlayBrightness::Half));
+    assert_eq!(page_a.look, (SubtitleSize::Large, SubtitlePosition::HIGH, SubtitleTone::Yellow, SubtitleFont::Arimo, HdrOverlayBrightness(50)));
     assert_eq!(page_a.state.direct_play, DirectPlayMode::Disabled);
     assert_eq!(page_a.next_episode, NextEpisodeMode::Off);
     assert_eq!(page_a.uri_engine, UriEngine::On);
@@ -34,7 +34,7 @@ fn census_f1_page_and_picker_use_independent_retained_values() {
     assert_eq!(page_a.instant_dpad_seeking, InstantDpadSeeking::On);
     assert_eq!(page_a.remote_control, RemoteControl::Off);
     for (field, want) in [
-        (PickerKind::HdrOverlay, Value::HdrOverlay(HdrOverlayBrightness::Half)),
+        (PickerKind::HdrOverlay, Value::HdrOverlay(HdrOverlayBrightness(50))),
         (PickerKind::NextEpisode, Value::NextEpisode(NextEpisodeMode::Off)),
         (PickerKind::RemoteControl, Value::RemoteControl(RemoteControl::Off)),
         (PickerKind::UriEngine, Value::UriEngine(UriEngine::On)),

@@ -119,7 +119,7 @@ pub struct Preferences {
     pub subtitle_font: SubtitleFont,
     /// **How bright the player's overlay and captions are while the picture is HDR** — see
     /// [`HdrOverlayBrightness`]. A frozen fallback like [`Preferences::subtitle_tone`]. Absence is
-    /// ThreeQuarters (the default dim). Skipped at the default for the same reason as [`Preferences::subtitle_size`].
+    /// 75 (the default dim). Skipped at the default for the same reason as [`Preferences::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_hdr_overlay_brightness", skip_serializing_if = "is_default_hdr_overlay_brightness")]
     pub hdr_overlay_brightness: HdrOverlayBrightness,
     /// **What the player does when an episode with a successor reaches its credits** — see

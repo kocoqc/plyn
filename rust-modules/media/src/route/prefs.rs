@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
@@ -157,6 +157,21 @@ impl Packed for SubtitlePosition {
     const SEED: u16 = SubtitlePosition::LOW.index() as u16;
     fn to_bits(self) -> u16 { u16::from(self.index()) }
     fn from_bits(b: u16) -> Self { SubtitlePosition::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
+}
+
+/// The HDR overlay brightness packs as its percentage, not a ladder index: the cell is 16 bits
+/// wide and the value is `0..=100`, so the raw bits are the percent itself. The seed is the
+/// default 75, so a read before any restore is what the install did before the setting existed.
+/// Out of range reads clamp to the ends, never to the default, so a cell a future build widens
+/// still lands on a brightness the viewer can recognise.
+impl Packed for HdrOverlayBrightness {
+    const SEED: u16 = 75;
+    fn to_bits(self) -> u16 {
+        u16::from(self.0)
+    }
+    fn from_bits(b: u16) -> Self {
+        HdrOverlayBrightness(b.min(100) as u8)
+    }
 }
 
 impl Packed for DirectPlayMode {
@@ -1101,7 +1116,7 @@ pub fn hdr_picture(source_hdr: bool, transcoding: bool, remux: bool) -> bool {
 }
 
 /// The RGB multiplier the player's overlay and subtitles are drawn with: `1.0` unless the picture
-/// is HDR (see [`hdr_picture`]), else the viewer's [`HdrOverlayBrightness`] rung. The pure core of
+/// is HDR (see [`hdr_picture`]), else the viewer's [`HdrOverlayBrightness`] percent. The pure core of
 /// [`overlay_gain`], so the rule is testable without a session.
 pub fn overlay_gain_for(source_hdr: bool, transcoding: bool, remux: bool, pick: HdrOverlayBrightness) -> f32 {
     if hdr_picture(source_hdr, transcoding, remux) { pick.factor() } else { 1.0 }

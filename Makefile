@@ -955,7 +955,13 @@ RUST_LIB    = rust-modules/$(RUST_TDIR)/$(RUST_TARGET)/$(ARM_PROFILE)/libplx_pla
 SRCS = $(filter-out src/gpdebug.c src/ass.c src/ass_fonts.c src/ass_text.c $(if $(PLAYBACK_HAS_FEED),,src/starfish.c),$(wildcard src/*.c)) src/compat/getauxval.c
 OBJS = $(SRCS:.c=.o)
 
-all: pkg/plxnative pkg/plxnative-storage
+all: decode-b64-assets pkg/plxnative pkg/plxnative-storage
+
+# Binary assets that travel as base64 text (the fork's snapshot push is UTF-8 only):
+# materialise them before packaging/checks. Idempotent; no-op when present and pinned.
+.PHONY: decode-b64-assets
+decode-b64-assets:
+	@python3 ci/decode-b64-assets.py
 
 # per-file compile; each object depends on ALL headers so a header edit rebuilds all, plus the
 # config.local.h presence/hash stamp so its appearance, change or disappearance also rebuilds
@@ -1307,9 +1313,9 @@ ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICO
 # a Cloud Test Lab set has no ssh and the package is the only channel into it. GITIGNORED, 0600,
 # and in `.claude/hooks/outbound-guard.py`'s PRIVATE_FILES — it carries a live credential.
 LAB_FILES = $(if $(LAB),pkg/lab.json,)
-# The alternative subtitle typeface (the Font choice of the player's Style page and of Settings > Audio &
+# The alternative subtitle typefaces (the Font choice of the player's Style page and of Settings > Audio &
 # Subtitles > Subtitle style), SIL OFL 1.1, with its licence. `media::player::text_style::FontFace` names it.
-SUBTITLE_FONTS = pkg/subfont-arimo-bold.ttf pkg/OFL-subtitle-fonts.txt
+SUBTITLE_FONTS = pkg/subfont-arimo-bold.ttf pkg/subfont-bevietnampro-bold.ttf pkg/subfont-roboto-bold.ttf pkg/OFL-subtitle-fonts.txt
 # The Subtitle style page's sample scenes (Day, Night, Dusk; 1920x1080 JPEG), read from the install
 # directory by the image source (`tex::BUNDLED_PREFIX`).
 SUBTITLE_SCENES = pkg/subscene-day.jpg pkg/subscene-night.jpg pkg/subscene-dusk.jpg
@@ -1788,7 +1794,7 @@ UNIT_SUITE = plxnative-modules plx_base plx_machine plx_os plx_gfx plx_net plx_u
 HOSTSIM_SUITE = plxnative-modules plx_base plx_machine plx_os plx_gfx plx_plex plx_telemetry plx_data plx_session plx_media plx_play_feed plx_shell_sdl plx_platform_webos plx_platform_desktop
 
 # The default-feature unit suite and everything that drives cargo through ci/ self-tests.
-check-cargo-unit-default:
+check-cargo-unit-default: decode-b64-assets
 	@# WHAT `PLXNATIVE_RUNTIME_DIR` DOES HERE: nothing, in THIS (default-feature) pass. The variable is
 	@# honoured only when `paths::ENV_STEERABLE` (`cfg!(feature = "sim")`) is on, which is a
 	@# compile-time guarantee that a shipping build cannot be steered, so the default pass resolves the
@@ -1836,7 +1842,7 @@ check-cargo-unit-default:
 	RUST_TOOLCHAIN=$(RUST_TOOLCHAIN) python3 ci/test_build_not_always_dirty.py
 
 # The `hostsim` unit suite: the crates that declare `sim`, re-run with it on.
-check-cargo-unit-hostsim:
+check-cargo-unit-hostsim: decode-b64-assets
 	@# The crates of HOSTSIM_SUITE (the ones that declare `sim`) again under `sim`, which is
 	@# not a duplicate run: the tests that need the feature itself (the simulator's sink and compositor stand-in,
 	@# the steerable runtime root, the desktop window fit) are compiled only with `sim` on. The host feed seam
@@ -2077,7 +2083,7 @@ check-python:
 	  rest='$(MAKE) --no-print-directory check-python-rest' \
 	  harness='$(MAKE) --no-print-directory check-python-harness'
 
-check-python-harness:
+check-python-harness: decode-b64-assets
 	@# The harness's own host unit tests (tests/test_harness.py, stdlib unittest): the harness
 	@# branch of `check-python` and the whole of CI's `host-python-harness` job. Most of it is the
 	@# `DepGates` class: about 70 self-tests, each planting ONE violation in a private copy of the
@@ -2168,7 +2174,7 @@ check-c-unit:
 	  echo "check-c-unit: exit-interpose and access-interpose tests skipped on $$(uname -s): only Linux binds a shared object's exit() and access() to the executable's (CI runs them)"; \
 	fi
 
-check-python-rest:
+check-python-rest: decode-b64-assets
 	@python3 tools/check-parallel.py --steps ci/check-python-steps.txt
 
 # `make notices` — regenerate THIRD-PARTY-NOTICES.md section 2.4's package tables from
@@ -2326,7 +2332,7 @@ sentry-symbols: symbols symbols-libs $(filter $(SENTRY_CLI_LOCAL),$(SENTRY_CLI))
 	@SENTRY_ORG='$(SENTRY_ORG)' SENTRY_PROJECT='$(SENTRY_PROJECT)' \
 	  $(SENTRY_CLI) debug-files upload $(SO_SYMBOLS)
 
-ipk: pkg/plxnative pkg/plxnative-storage $(APPINFO) release-guard
+ipk: decode-b64-assets pkg/plxnative pkg/plxnative-storage $(APPINFO) release-guard
 	python3 ci/check-link-evidence.py pkg/plxnative pkg/plxnative-storage $(SENTRY_HANDLER) $(FFMPEG_STAGED) $(LIBASS_STAGED)
 	@echo "packaging $(if $(RELEASE),RELEASE,dev) build ($(RUST_CFG)) as $(APPID) [$(FLAVOR)]"
 	rm -rf ipkroot/data/usr && mkdir -p $(STAGE)/licenses

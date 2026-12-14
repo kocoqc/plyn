@@ -1252,7 +1252,7 @@ pub(super) mod tests {
             page.inputs.system_face = None;
             assert_eq!(page.font_note(), None, "{code:?}: nothing is said of the set's face unread");
             // the host's reading of a face that draws Latin, Greek and Cyrillic only
-            page.inputs.system_face = Some(plx_media::player::text_style::Drawn { scripts: 0, cjk: false });
+            page.inputs.system_face = Some(plx_media::player::text_style::Drawn { scripts: 0, greek_cyrillic: true, cjk: false });
             assert_eq!(page.font_note(), said.then(|| note.clone()), "{code:?}: the set's face as read");
         }
     }

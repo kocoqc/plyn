@@ -7885,7 +7885,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     /// **More mounts with the rows its package folds, and a row that opens something closes More first.** The app
     /// seeds the mount from the player page's compiled package and this frame's predicates
-    /// (`seed_menu_anchor`): classic's More lists no folded row, and a package that places only `open_more` lists
+    /// (`seed_menu_anchor`): classic's More lists its one folded row (Info), and a package that places only `open_more` lists
     /// the commands the playing item can use (here an item with no neighbours, chapters or page: the track menu and
     /// From Beginning). OK on the track-menu row dismisses More and presents the track menu on its Subtitles tab,
     /// through the same performer a placed Subtitles disc reaches; the next More is mounted without them.
@@ -7916,12 +7916,13 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 frame(app, later);
             }
         };
-        // classic folds nothing
+        // classic folds only Info
         let mut app = self::app();
         super::super::bridge::nav_push(&mut app.pages, AppArg::Player);
         frame(&mut app, 16);
         open_more(&mut app, 100);
-        assert_eq!(hud_keys(&mut app), Vec::<u32>::new(), "classic's More lists no folded row");
+        let info = Action::Hud(HudCommand::ToggleSection(plx_appkit::player_hud::command::Section::Info));
+        assert_eq!(hud_keys(&mut app), vec![info.key().0], "classic's More lists the Info row");
 
         // a package that places only `open_more`
         let minimal = plx_appkit::player_hud::loaded::load(

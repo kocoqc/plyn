@@ -1715,6 +1715,14 @@ impl TrackMenuState {
         (self.tab, self.menu.depth(), self.menu.form().index_of(&TrackRow::OpenOther).is_some())
     }
 
+    /// **Is a subtitle Style page the one showing** — the Style page itself or a field picker
+    /// under it? The overlay screen asks it to hide the transport and drop its dim while the
+    /// viewer adjusts subtitles over the playing film (the HUD and the dim blocked the caption
+    /// they were judging, user report 2026-12-15).
+    pub fn style_page_up(&self) -> bool {
+        matches!(self.menu.top(), Some(TrackPage::Style | TrackPage::Picker(_)))
+    }
+
     /// The pages pushed above the Subtitles root, outermost first, for tests and probes.
     #[cfg(any(test, feature = "test-support"))]
     pub fn page_path(&self) -> Vec<TrackPage> {
@@ -1889,6 +1897,25 @@ impl TrackMenuState {
     /// ([`Self::focus_tab`]). The title band's key pops. Dismissing the panel afterward is the container's job, not
     /// this method's; the answer says whether it should.
     pub fn step(
+        &mut self,
+        ps: &plx_media::route::PlaybackSession,
+        meta: metadata::MetadataView<'_>,
+        ev: Event<'_, TrackRow>,
+    ) -> TrackOk {
+        let out = self.step_inner(ps, meta, ev);
+        self.sync_corner();
+        out
+    }
+
+    /// **The Style page stands in the top-left corner** (user decision 2026-12-15): stated to
+    /// the menu for whichever page is showing, so pushing Style (or its picker) moves the card
+    /// clear of the caption and popping back returns it beside its anchor.
+    fn sync_corner(&mut self) {
+        let top_left = self.style_page_up();
+        self.menu.set_top_left(top_left);
+    }
+
+    fn step_inner(
         &mut self,
         ps: &plx_media::route::PlaybackSession,
         meta: metadata::MetadataView<'_>,
@@ -2333,6 +2360,7 @@ impl TrackMenuState {
             self.poll_subtitle_state(ps, meta);
         }
         // the cursor is this panel's own: it is not read back from the focus engine here (`Menu::reconcile`)
+        self.sync_corner();
         self.menu.step(Event::Tick { dt, measure, focus: None }, &mut |_| None);
         self.warm_other_tab(ps, meta, measure);
     }
@@ -7819,6 +7847,25 @@ mod classic_placement_tests {
         assert_eq!(menu.menu.side().expect("a video card has a side"), side);
         assert_eq!(pushed.x + pushed.w, first.x + first.w, "the edge by the opener");
         assert_eq!(pushed.y, first.y, "and the panel's start (below the opener: its top)");
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// **The Style panel stands in the top-left corner** (user decision 2026-12-15): while
+    /// subtitles are adjusted over the playing film the card sits at the safe frame's top-left,
+    /// never over the bottom-centre caption being judged; the root keeps its anchored place.
+    #[test]
+    fn the_style_panel_stands_in_the_top_left_corner() {
+        let _g = plx_base::testlock::serial();
+        let (mut menu, store) = menu_at(crate::player_hud::classic::ctrl_row_hit_rect(), 1);
+        let root = menu.menu.panel_rect(&ShippedMeasure);
+        assert!(root.x > plx_ui::consts::SCR_W / 2.0, "the root keeps its anchored right side");
+        let i = menu.menu.form().index_of(&TrackRow::Style).expect("Style row");
+        menu.focus_row(i as c_int);
+        assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
+        assert!(menu.style_page_up());
+        let r = menu.menu.panel_rect(&ShippedMeasure);
+        assert_eq!((r.x, r.y), (plx_ui::consts::SAFE.x, plx_ui::consts::SAFE.y), "top-left of the safe frame");
+        assert!(r.y + r.h < plx_ui::consts::SCR_H * 2.0 / 3.0, "panel bottom {} reaches the caption third", r.y + r.h);
         plx_plex::plex::reset_servers_for_test();
     }
 

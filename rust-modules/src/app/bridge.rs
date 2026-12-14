@@ -5026,16 +5026,31 @@ pub(crate) fn player_overlay_up(d: &Dispatcher<AppHost>) -> bool {
 /// fresh Timing surface starts Opening) — reading only the input owner would see Timing alone and
 /// miss that Tracks' own closing fade must not flash the transport either.
 ///
-/// [`HudPolicy::Hidden`] if ANY such player-overlay surface's kind says so
-/// (`OverlayKind::hud_policy` — today only `OverlayKind::Timing`); otherwise
+/// [`HudPolicy::Hidden`] if ANY such player-overlay surface says so right now
+/// (`PlayerOverlayScreen::hud_policy_now` — the Timing capsule, and the Tracks panel while its
+/// subtitle Style page is showing, so the play HUD never covers the caption being adjusted;
+/// a surface with no instance yet answers by its kind); otherwise
 /// [`HudPolicy::Lifted`] if ANY modal surface is up, a player panel or not (subtitles clear the
 /// transport while something is being read over them — the answer the loop read from
 /// `Dispatcher::surface_up` before the capsule existed); otherwise [`HudPolicy::Normal`]. So a
 /// Tracks(Closing) + Timing(Opening) pair reads `Hidden`, never lifting the captions AND hiding
 /// the transport in one frame.
 pub(crate) fn player_hud_policy(d: &Dispatcher<AppHost>) -> HudPolicy {
-    let hides = |arg: &AppArg| matches!(arg, AppArg::PlayerOverlay(p) if p.kind.hud_policy() == HudPolicy::Hidden);
-    if surface_up(d, hides) {
+    let hides = d.nav.modals.surfaces.iter().any(|s| {
+        s.phase != Phase::Hidden
+            && match &s.entry.arg {
+                AppArg::PlayerOverlay(p) => s
+                    .entry
+                    .inst
+                    .as_ref()
+                    .and_then(|i| i.screen.as_any())
+                    .and_then(|sc| sc.downcast_ref::<plx_screens::player::overlay::PlayerOverlayScreen>())
+                    .map_or(p.kind.hud_policy(), |sc| sc.hud_policy_now())
+                    == HudPolicy::Hidden,
+                _ => false,
+            }
+    });
+    if hides {
         HudPolicy::Hidden
     } else if d.surface_up() {
         HudPolicy::Lifted

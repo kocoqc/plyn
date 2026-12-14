@@ -271,6 +271,14 @@ pub fn corner_panel(w: f32, h: f32) -> Anchored {
     anchor_panel(Rect::new(keep.x + keep.w, keep.y, 0.0, 0.0), (w, h), h, Placement::CORNER)
 }
 
+/// [`corner_panel`]'s mirror: **the safe frame's top-left corner** — the panel's left edge is
+/// the frame's and its top is the frame's, height cut to the frame. For a card that must never
+/// cover the bottom of the picture (the player's subtitle Style page over the playing film).
+pub fn corner_panel_left(w: f32, h: f32) -> Anchored {
+    let keep = Placement::CORNER.keep;
+    Anchored { rect: Rect::new(keep.x, keep.y, w, h.min(keep.h)), side: Side::Below }
+}
+
 /// [`anchor_panel`]'s answer: the panel's rect and the side of the anchor it took (which is where
 /// its rise comes from, [`Popover::rise_offset`]).
 #[derive(Clone, Copy, Debug, PartialEq)]

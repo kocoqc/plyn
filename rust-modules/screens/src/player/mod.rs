@@ -666,7 +666,9 @@ impl PlayerScreen {
     /// scrub's confirmation (an open section cancels the target itself, in `toggle_section`) — and on that dismissal, since a transport that is not on screen has
     /// nothing to confirm. The target is CANCELLED there, never committed.
     pub fn set_hud_policy(&mut self, policy: HudPolicy) {
-        if self.hud_policy == HudPolicy::Hidden && policy != HudPolicy::Hidden {
+        // Only leaving for `Normal` dismisses: leaving for `Lifted` is the Style page popping
+        // back to the Subtitles root, where the transport returns to be read over the film.
+        if self.hud_policy == HudPolicy::Hidden && policy == HudPolicy::Normal {
             self.hud.hide(false);
         }
         if self.hud_policy == HudPolicy::Normal && policy != HudPolicy::Normal {
@@ -4077,6 +4079,25 @@ pub(crate) mod step_ladder_tests {
         assert!(!page.hud_drawn(ps, 1_000), "and stays down once the capsule has left");
         page.hud.note_fresh_press(ps, 1_100, true);
         assert!(page.hud_drawn(ps, 1_100), "a bound key raises it again");
+    }
+
+    /// **Leaving `Hidden` for `Lifted` brings the transport back; only leaving for `Normal`
+    /// dismisses it.** The Style page hides the transport like the capsule, but BACK from Style
+    /// lands on the Subtitles root, which is still being read over the film — the transport must
+    /// return there, not stay dismissed until a bound key.
+    #[test]
+    fn leaving_hidden_for_lifted_returns_the_transport() {
+        let _g = plx_base::testlock::serial();
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.model.paused = true;
+        page.set_hud_policy(HudPolicy::Lifted);
+        page.set_hud_policy(HudPolicy::Hidden);
+        assert!(!page.hud_drawn(ps, 1_000), "hidden on the Style page");
+        page.set_hud_policy(HudPolicy::Lifted);
+        assert!(page.hud_drawn(ps, 1_000), "and back at the root");
+        assert!(!page.hud.dismissed, "not dismissed by the pop");
     }
 
     /// **A fresh LEFT on the capsule while paused keeps the transport hidden.** The capsule's own

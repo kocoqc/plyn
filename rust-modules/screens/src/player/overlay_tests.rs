@@ -934,7 +934,7 @@ fn a_style_pick_commits_without_dismissing_the_tracks_panel() {
             plx_plex::plex::session::SubtitleTone::Yellow
         ))
     )));
-    assert!(reqs.iter().any(|r| matches!(r, PlayerReq::ExtendHud(_))));
+    assert!(!reqs.iter().any(|r| matches!(r, PlayerReq::ExtendHud(_))), "the transport is hidden on a Style page: {reqs:?}");
     assert_eq!(tracks_path(&page).len(), 2, "and stays on the picker page");
 
     // BACK twice returns to the root, where Off still commits and closes
@@ -943,6 +943,35 @@ fn a_style_pick_commits_without_dismissing_the_tracks_panel() {
     assert!(tracks_path(&page).is_empty());
     let (_, _, dismissed) = open_row(&mut page, TrackRow::SubOff);
     assert!(dismissed, "Off still commits and closes");
+}
+
+/// **The Style page hides the transport and dims nothing** (user report 2026-12-15): adjusting
+/// subtitles over the playing film, the play HUD (title, timeline, Chapters/Info) and the panel
+/// dim blocked the caption, so the change could not be judged. While Style (or a field picker
+/// under it) is the top page the overlay answers [`super::HudPolicy::Hidden`] — the Timing
+/// capsule's policy — and asks for no scrim; the root and every other page keep `Lifted` and
+/// their dim, and no `ExtendHud` is asked while the transport is hidden.
+#[test]
+fn the_style_page_hides_the_transport_and_dims_nothing() {
+    let _g = plx_base::testlock::serial();
+    let ps = plx_media::route::PlaybackSession::IDLE;
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let mut page = PlayerOverlayScreen::new(&ps, meta.view(), ENTRY, OverlayKind::Tracks { tab: 1 });
+    assert_eq!(page.hud_policy_now(), super::HudPolicy::Lifted, "the root lifts");
+    assert!(<PlayerOverlayScreen as plx_ui::screen::Screen<TestHost>>::scrim(&page).alpha > 0.0, "and dims");
+    let (_, reqs, _) = open_row(&mut page, TrackRow::Style);
+    assert_eq!(tracks_path(&page), [TrackPage::Style]);
+    assert_eq!(page.hud_policy_now(), super::HudPolicy::Hidden, "Style hides the transport");
+    assert_eq!(<PlayerOverlayScreen as plx_ui::screen::Screen<TestHost>>::scrim(&page).alpha, 0.0, "and dims nothing, so caption colour reads true");
+    assert!(!reqs.iter().any(|r| matches!(r, PlayerReq::ExtendHud(_))), "no extend while hidden: {reqs:?}");
+    open_row(&mut page, TrackRow::OpenField(StyleField::Color));
+    assert_eq!(page.hud_policy_now(), super::HudPolicy::Hidden, "a field picker hides it too");
+    assert_eq!(<PlayerOverlayScreen as plx_ui::screen::Screen<TestHost>>::scrim(&page).alpha, 0.0);
+    press(&mut page, 0, WCODE_BACK, Edge::Down);
+    press(&mut page, 0, WCODE_BACK, Edge::Down);
+    assert!(tracks_path(&page).is_empty());
+    assert_eq!(page.hud_policy_now(), super::HudPolicy::Lifted, "back at the root the transport returns");
+    assert!(<PlayerOverlayScreen as plx_ui::screen::Screen<TestHost>>::scrim(&page).alpha > 0.0);
 }
 
 /// **Nav keys through the surface**: BACK pops a sub-page (focus returns to the opener by id)

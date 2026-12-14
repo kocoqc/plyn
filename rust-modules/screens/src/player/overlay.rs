@@ -159,7 +159,8 @@ impl OverlayKind {
     /// **Does this panel keep the transport alive while a viewer reads it** (the per-frame
     /// `ExtendHud` of `PlayerOverlayScreen`'s `Tick`, and the ordinary linger a hand-off INTO it
     /// leaves behind)? Every panel that shows the HUD; never one that hides it, since extending a
-    /// HUD it is hiding would fight [`HudPolicy::Hidden`].
+    /// HUD it is hiding would fight [`HudPolicy::Hidden`]. The Tracks panel's answer is dynamic
+    /// ([`PlayerOverlayScreen::hud_policy_now`]): its Style page hides the transport too.
     pub fn extends_hud(self) -> bool {
         self.hud_policy() != HudPolicy::Hidden
     }
@@ -509,6 +510,24 @@ impl PlayerOverlayScreen {
         None
     }
 
+    /// **What this panel does to the transport HUD right now** — [`OverlayKind::hud_policy`],
+    /// except the Tracks panel's Style page (and a field picker under it) hides the transport
+    /// like the Timing capsule: the viewer is adjusting subtitles over the playing film, and the
+    /// play HUD (title, timeline, Chapters/Info) covered the caption they were judging (user
+    /// report 2026-12-15). `app::bridge::player_hud_policy` reads this off the live surface, so
+    /// BACK to the Subtitles root brings the transport back with the page.
+    pub fn hud_policy_now(&self) -> HudPolicy {
+        match &self.panel {
+            Panel::Tracks(p) if p.style_page_up() => HudPolicy::Hidden,
+            _ => self.kind.hud_policy(),
+        }
+    }
+
+    /// [`Self::hud_policy_now`]'s extend answer: never extend a HUD this panel is hiding.
+    fn extends_hud_now(&self) -> bool {
+        self.hud_policy_now() != HudPolicy::Hidden
+    }
+
     fn ask<H: AppLike>(fx: &mut Effects<'_, H>, req: PlayerReq) {
         fx.push(Fx::App(AppFx::Player(req)));
     }
@@ -518,14 +537,19 @@ impl PlayerOverlayScreen {
     }
 
     /// A direction moved this panel's cursor: the transport stays up for a MENU's read time, not
-    /// the plain linger.
+    /// the plain linger. Never while this panel is hiding it (Timing, the Style page).
     fn moved<H: AppLike>(&self, fx: &mut Effects<'_, H>) {
-        Self::ask(fx, PlayerReq::ExtendHud(HUD_MENU_MS));
+        if self.extends_hud_now() {
+            Self::ask(fx, PlayerReq::ExtendHud(HUD_MENU_MS));
+        }
     }
 
     /// This panel is going away by a viewer's own press: hand the transport the ordinary linger.
+    /// Never while this panel is hiding it: the falling edge out of `Hidden` dismisses it instead.
     fn closing<H: AppLike>(&self, fx: &mut Effects<'_, H>) {
-        Self::ask(fx, PlayerReq::ExtendHud(HUD_LINGER_MS));
+        if self.extends_hud_now() {
+            Self::ask(fx, PlayerReq::ExtendHud(HUD_LINGER_MS));
+        }
     }
 
     /// **Apply whatever the row `elem` decided, at once** (§7.4). Reached from a `Bare` row's
@@ -967,7 +991,7 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Machine<H> 
                 if installed {
                     self.dismiss(fx);
                     self.closing(fx);
-                } else if self.kind.extends_hud() {
+                } else if self.extends_hud_now() {
                     Self::ask(fx, PlayerReq::ExtendHud(HUD_LINGER_MS));
                 }
                 Handled::Yes
@@ -1156,6 +1180,11 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Screen<H> f
     /// player. The Timing capsule asks for none: it sits in the transport's own band and dims nothing.
     fn scrim(&self) -> plx_ui::screen::Scrim {
         if self.suppressed {
+            return plx_ui::screen::Scrim::NONE;
+        }
+        // The Style page dims nothing: the viewer is judging caption colour and outline against
+        // the picture itself, and a dim over the film falsifies both (user report 2026-12-15).
+        if matches!(&self.panel, Panel::Tracks(p) if p.style_page_up()) {
             return plx_ui::screen::Scrim::NONE;
         }
         match &self.panel {

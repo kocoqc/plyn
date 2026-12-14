@@ -2396,8 +2396,8 @@ pub fn subtitle_tone_label(tone: SubtitleTone) -> &'static str {
     }
 }
 
-/// The localized name of a named caption size, or its px for a size set on Settings' subtitle
-/// style page ([`subtitle_size_px_label`]): what the player's Style page reads out.
+/// The localized name of a named caption size, or its percent for a size set on Settings'
+/// subtitle style page ([`subtitle_size_percent_label`]): what the player's Style page reads out.
 pub fn subtitle_size_label(size: SubtitleSize) -> String {
     use plx_os::i18n::msg;
     match size {
@@ -2406,32 +2406,33 @@ pub fn subtitle_size_label(size: SubtitleSize) -> String {
         SubtitleSize::Large => msg::settings_playback_subtitle_size_large().into(),
         SubtitleSize::ExtraLarge => msg::settings_playback_subtitle_size_extra_large().into(),
         SubtitleSize::Huge => msg::settings_playback_subtitle_size_huge().into(),
-        _ => subtitle_size_px_label(size),
+        _ => subtitle_size_percent_label(size),
     }
 }
 
-/// The localized name of a named caption position, or its px gap ([`subtitle_gap_label`]) for one
-/// set on Settings' subtitle style page, shared like [`subtitle_size_label`].
+/// The localized name of a named caption position, or its percent gap
+/// ([`subtitle_gap_percent_label`]) for one set on Settings' subtitle style page, shared like
+/// [`subtitle_size_label`].
 pub fn subtitle_position_label(position: SubtitlePosition) -> String {
     use plx_os::i18n::msg;
     match position {
         SubtitlePosition::LOW => msg::settings_playback_subtitle_position_low().into(),
         SubtitlePosition::MIDDLE => msg::settings_playback_subtitle_position_middle().into(),
         SubtitlePosition::HIGH => msg::settings_playback_subtitle_position_high().into(),
-        _ => subtitle_gap_label(position),
+        _ => subtitle_gap_percent_label(position),
     }
 }
 
-/// A caption size as Settings' subtitle style page prints it: "36 px", the face's em on the
-/// 1920x1080 canvas.
-pub fn subtitle_size_px_label(size: SubtitleSize) -> String {
-    format!("{} px", size.px())
+/// A caption size as a percent of Medium (36 px = 100%), the Stremio-style read-out the
+/// subtitle style page prints: "125%" for the 45 px Large rung.
+pub fn subtitle_size_percent_label(size: SubtitleSize) -> String {
+    format!("{}%", (u32::from(size.px()) * 100 + 18) / 36)
 }
 
-/// A caption position as Settings' subtitle style page prints it: "180 px", the gap above the
-/// screen's bottom edge.
-pub fn subtitle_gap_label(position: SubtitlePosition) -> String {
-    format!("{} px", position.gap_px())
+/// A caption position as a percent of the 1080 px canvas height, the gap above the screen's
+/// bottom edge in Stremio's vertical-offset terms: "9%" for the 100 px Low rung.
+pub fn subtitle_gap_percent_label(position: SubtitlePosition) -> String {
+    format!("{}%", (u32::from(position.gap_px()) * 100 + 540) / 1080)
 }
 
 /// The name of a subtitle typeface, shared like [`subtitle_tone_label`].

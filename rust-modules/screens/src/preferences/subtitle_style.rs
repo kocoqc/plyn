@@ -184,6 +184,20 @@ fn style_form(r: &Readouts) -> Form<Field, Field, Infallible> {
     Form::new().section(style).section(preview)
 }
 
+/// The colour swatches under the panel, Stremio's palette in this page's terms: one large
+/// square per tone in [`SubtitleTone::LADDER`] order, right-aligned with the panel, the
+/// current tone ringed. The Color row still steps them with Left/Right and OK; the strip is
+/// what the eye checks the sample against, so a grey is picked by sight, not by name.
+const SWATCH: f32 = 44.0;
+const SWATCH_GAP: f32 = 12.0;
+
+fn swatch_rects(panel: Rect) -> [Rect; SubtitleTone::LADDER.len()] {
+    let n = SubtitleTone::LADDER.len() as f32;
+    let width = n * SWATCH + (n - 1.0) * SWATCH_GAP;
+    let (x0, y) = (panel.x + panel.w - width, panel.y + panel.h + 16.0);
+    std::array::from_fn(|i| Rect::new(x0 + i as f32 * (SWATCH + SWATCH_GAP), y, SWATCH, SWATCH))
+}
+
 fn style_page(r: &Readouts) -> Page<Field, Field, Infallible> {
     Page::new(style_form(r), plx_os::i18n::msg::settings_subtitle_style_title())
 }
@@ -458,8 +472,8 @@ impl SubtitleStylePage {
 
     fn value(&self, field: Field) -> String {
         match field {
-            Field::Position => plx_appkit::track_menu::subtitle_gap_label(self.position),
-            Field::Size => plx_appkit::track_menu::subtitle_size_px_label(self.size),
+            Field::Position => plx_appkit::track_menu::subtitle_gap_percent_label(self.position),
+            Field::Size => plx_appkit::track_menu::subtitle_size_percent_label(self.size),
             Field::Font => font_readout(self.font).into(),
             Field::Color => plx_appkit::track_menu::subtitle_tone_label(self.tone).into(),
             Field::Scene => self.scene().map_or_else(plx_os::i18n::msg::settings_subtitle_style_scene_auto, |s| (s.label)()).into(),
@@ -659,6 +673,18 @@ impl Screen<InnerHost> for SubtitleStylePage {
         );
         // the panel over the picture: its glass, its header, its rows and their stops
         self.menu.draw(f, self.entry);
+        // the tone palette under the panel: every colour the Color row steps through, the
+        // current one ringed in white over a dark edge so even White reads as chosen
+        let panel = self.menu.shown_rect(f.cx.measure);
+        for (i, rect) in swatch_rects(panel).into_iter().enumerate() {
+            if i == self.tone.index() as usize {
+                p.rect(rect.inset(-7.0), 14.0, black, black, 0.0);
+                let white = theme::SUBTITLE_INKS[0];
+                p.rect(rect.inset(-4.0), 12.0, white, white, 0.0);
+            }
+            let ink = theme::SUBTITLE_INKS[i];
+            p.rect(rect, 10.0, ink, ink, 0.0);
+        }
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page
@@ -742,6 +768,35 @@ pub(super) mod tests {
         assert_eq!((tv.y, tv.h, tv.w), (0.0, 1080.0, 1440.0));
         assert_eq!(tv.x, 240.0);
         assert_eq!(picture_rect(16.0 / 9.0), Rect::FULL);
+    }
+
+    /// **Size and Position read out in percent, Stremio's terms**: size against Medium
+    /// (36 px = 100%), position against the canvas height, so the rows say what the
+    /// sample shows without px arithmetic.
+    #[test]
+    fn size_and_position_read_out_in_percent() {
+        let mut page = page();
+        page.size = SubtitleSize::Medium;
+        page.position = SubtitlePosition::LOW;
+        assert_eq!(page.value(Field::Size), "100%");
+        assert_eq!(page.value(Field::Position), "9%");
+        page.size = SubtitleSize::Large;
+        page.position = SubtitlePosition::HIGH;
+        assert_eq!(page.value(Field::Size), "125%");
+        assert_eq!(page.value(Field::Position), "39%");
+        page.size = SubtitleSize::Small;
+        assert_eq!(page.value(Field::Size), "78%");
+    }
+
+    /// **The palette strip hangs under the panel, right-aligned, one swatch per tone.**
+    #[test]
+    fn the_swatch_strip_hangs_under_the_panel() {
+        let panel = Rect::new(1300.0, 60.0, 520.0, 640.0);
+        let rects = swatch_rects(panel);
+        assert_eq!(rects.len(), SubtitleTone::LADDER.len());
+        assert_eq!(rects[0].y, panel.y + panel.h + 16.0);
+        assert_eq!(rects[rects.len() - 1].x + SWATCH, panel.x + panel.w, "right-aligned with the panel");
+        assert!(rects.windows(2).all(|w| w[1].x - (w[0].x + SWATCH) == SWATCH_GAP), "even gaps, no overlap");
     }
 
     /// **The panel is the shared menu standing in the page**: the page's title is its header, its rows are
@@ -842,7 +897,7 @@ pub(super) mod tests {
         assert_ne!(page.size, before);
         assert!(page.state.io.busy, "the size is written at once");
         let size_row = &page.menu.form().table.sections[0].rows[Field::Size.index()];
-        assert_eq!(size_row.value.as_deref(), Some(plx_appkit::track_menu::subtitle_size_px_label(page.size).as_str()), "the row reads the new value");
+        assert_eq!(size_row.value.as_deref(), Some(plx_appkit::track_menu::subtitle_size_percent_label(page.size).as_str()), "the row reads the new value");
         drop(fx);
         assert_eq!(super::super::tests::preference_commands(&out), 1, "one write");
     }

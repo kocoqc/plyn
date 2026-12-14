@@ -1891,6 +1891,9 @@ impl<'de> Deserialize<'de> for HdrOverlayBrightness {
 }
 
 impl HdrOverlayBrightness {
+    /// The ends of the percent range the picker offers.
+    pub const MIN: u8 = 0;
+    pub const MAX: u8 = 100;
     /// The step the picker moves by, in percent.
     pub const STEP: u8 = 5;
 

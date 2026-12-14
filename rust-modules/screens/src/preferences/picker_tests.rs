@@ -201,7 +201,7 @@ fn the_interface_resolution_picker_writes_install_wide_and_reverts_on_a_refused_
     let _session = plx_plex::plex::session::TempSession::new("picker-resolution");
     assert_eq!(PickerKind::UiResolution.kind(), None, "listed by the Settings root, not a field list");
     assert_eq!(PickerKind::UiResolution.parent_title(), plx_os::i18n::msg::settings_title());
-    let options = field_options(PickerKind::UiResolution, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::UiResolution, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_resolution_auto().to_string(), Value::UiResolution(UiResolution::Auto)),
         ("1600x900".to_string(), Value::UiResolution(UiResolution::Hd900)),
@@ -266,7 +266,7 @@ fn the_detail_autoplay_picker_lists_three_modes_and_saves_through_the_profile_do
     let _session = plx_plex::plex::session::TempSession::new("picker-detail-autoplay");
     assert_eq!(PickerKind::DetailAutoplay.kind(), None, "listed by the Settings root, not a field list");
     assert_eq!(PickerKind::DetailAutoplay.parent_title(), plx_os::i18n::msg::settings_title());
-    let options = field_options(PickerKind::DetailAutoplay, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::DetailAutoplay, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_detail_autoplay_trailers().to_string(), Value::DetailAutoplay(DetailAutoplay::Trailers)),
         (plx_os::i18n::msg::settings_detail_autoplay_theme_music().to_string(), Value::DetailAutoplay(DetailAutoplay::ThemeMusic)),
@@ -314,7 +314,7 @@ fn the_remote_control_picker_lists_on_and_off_and_saves_the_choice() {
     let _session = plx_plex::plex::session::TempSession::new("picker-remote-control");
     assert_eq!(PickerKind::RemoteControl.kind(), Some(Kind::Playback));
     assert_eq!(PickerKind::RemoteControl.parent_title(), plx_os::i18n::msg::settings_playback_title());
-    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_playback_remote_control_on().to_string(), Value::RemoteControl(RemoteControl::On)),
         (plx_os::i18n::msg::settings_playback_remote_control_off().to_string(), Value::RemoteControl(RemoteControl::Off)),
@@ -366,7 +366,7 @@ fn the_hdr_picker_is_one_stepper_row_showing_the_live_percent() {
     let previous = plx_media::route::hdr_overlay_brightness();
     plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(80));
     assert_eq!(
-        field_options(PickerKind::HdrOverlay, Quality::Original, DirectPlayMode::Auto, None),
+        field_options(PickerKind::HdrOverlay, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness(80)),
         [("- 80% +".to_string(), Value::HdrOverlay(HdrOverlayBrightness(80)))]
     );
     // The field list reads the stored pick, not the live cell: seat the stored 80% in the
@@ -408,12 +408,12 @@ fn left_and_right_step_the_hdr_brightness_by_five_with_no_receipt() {
     assert!(!popped(&emitted));
     assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(75)), "Left steps 80 back to 75");
 
-    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(0));
+    page.hdr = HdrOverlayBrightness(0);
     let emitted = drive(&mut page, step_key(Key::Left, Edge::Down, 3000), 0);
     assert_eq!(hdr_choice(&emitted), None, "Left at 0% writes nothing");
     assert!(!popped(&emitted));
 
-    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(100));
+    page.hdr = HdrOverlayBrightness(100);
     let emitted = drive(&mut page, step_key(Key::Right, Edge::Down, 4000), 0);
     assert_eq!(hdr_choice(&emitted), None, "Right at 100% writes nothing");
     assert!(!popped(&emitted));

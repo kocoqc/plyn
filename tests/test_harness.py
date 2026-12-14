@@ -880,21 +880,28 @@ class ReplayFixtures(unittest.TestCase):
         session = (root / 'rust-modules/plex/src/plex/session.rs').read_text()
         options = (root / 'rust-modules/plex/src/plex/session/playback_options.rs').read_text()
         # Read only the reviewed fieldless enum declarations: no soft-parse aliases or labels.
-        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone', hdr_overlay_brightness='HdrOverlayBrightness',
+        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone',
                      next_episode_mode='NextEpisodeMode', skip_interval='SkipInterval', deck_press='DeckPress',
                      instant_dpad_seeking='InstantDpadSeeking', uri_engine='UriEngine', dolby_vision_mode='DolbyVisionMode')
         for key, name in types.items():
             source = options if key in ('instant_dpad_seeking', 'uri_engine', 'dolby_vision_mode') else session
             body = re.search(r'pub enum ' + name + r' \{(.*?)\n\}', source, re.S).group(1)
             self.assertEqual(tuple(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', body)), tool['UI_ENUMS'][key])
-        # Size and position are numbers with named presets: the names are the deserializer's own list,
-        # the numeric domain its consts.
+        # Size, position and HDR brightness are numbers with named presets: the names are the
+        # deserializer's own list, the numeric domain its consts.
         for key, name, low, high, step in (('subtitle_size', 'SubtitleSize', 'MIN_PX', 'MAX_PX', None),
-                                           ('subtitle_position', 'SubtitlePosition', 'MIN_PX', 'MAX_PX', 'STEP_PX')):
-            de = re.search(r"impl<'de> Deserialize<'de> for " + name + r" \{.*?unknown_variant\(&name, &\[(.*?)\]\)", session, re.S).group(1)
-            self.assertEqual(tuple(re.findall(r'"([^"]+)"', de)), tool['UI_ENUMS'][key])
+                                           ('subtitle_position', 'SubtitlePosition', 'MIN_PX', 'MAX_PX', 'STEP_PX'),
+                                           ('hdr_overlay_brightness', 'HdrOverlayBrightness', 'MIN', 'MAX', 'STEP')):
+            if key == 'hdr_overlay_brightness':
+                # Its deserializer matches the legacy names as arms, and also accepts a numeric
+                # string on a rung, so there is no unknown_variant list to read.
+                de = re.search(r"impl<'de> Deserialize<'de> for HdrOverlayBrightness \{(.*?)\n\}", session, re.S).group(1)
+                self.assertEqual(tuple(re.findall(r'"(\w+)" => Ok\(Self\(\d+\)\)', de)), tool['UI_ENUMS'][key])
+            else:
+                de = re.search(r"impl<'de> Deserialize<'de> for " + name + r" \{.*?unknown_variant\(&name, &\[(.*?)\]\)", session, re.S).group(1)
+                self.assertEqual(tuple(re.findall(r'"([^"]+)"', de)), tool['UI_ENUMS'][key])
             impl = re.search(r'impl ' + name + r' \{(.*?)\n\}', session, re.S).group(1)
-            const = lambda c: int(re.search(r'pub const ' + c + r': u16 = (\d+);', impl).group(1))
+            const = lambda c: int(re.search(r'pub const ' + c + r': u(?:8|16) = (\d+);', impl).group(1))
             self.assertEqual(tool['UI_NUMBERS'][key], (const(low), const(high), const(step) if step else 1))
         direct = re.search(r'pub enum DirectPlayMode \{(.*?)\n\}', session, re.S).group(1)
         self.assertEqual(tuple(v.lower() for v in re.findall(r'^    (\w+),', direct, re.M)), tool['UI_ENUMS']['direct_play_mode'])

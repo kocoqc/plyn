@@ -638,7 +638,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
     }
 }
 /// `PickerKind`'s picker options.
-fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
+fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>, hdr: HdrOverlayBrightness) -> Vec<(String, Value)> {
     match field {
         PickerKind::IntroSkip | PickerKind::CreditsSkip => unreachable!("marker options require a frame publication"),
         PickerKind::Quality => plx_media::route::available_quality_ladder().iter()
@@ -648,8 +648,7 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
         PickerKind::HdrOverlay => {
             // A stepper, not a list: one row for the live percent, stepped with Left/Right.
             // The label names the keys' job so the row reads as adjustable, not as a choice.
-            let current = plx_media::route::hdr_overlay_brightness();
-            vec![(format!("- {} +", hdr_overlay_label(current)), Value::HdrOverlay(current))]
+            vec![(format!("- {} +", hdr_overlay_label(hdr)), Value::HdrOverlay(hdr))]
         }
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
             .map(|m| (next_episode_label(m).into(), Value::NextEpisode(m))).collect(),
@@ -702,7 +701,7 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::RemoteControl => remote_control_label(local.preference::<RemoteControlPref>()).into(),
         _ => {
             let current = resolve_value(field, quality, direct_play, prefs, local);
-            field_options(field, quality, direct_play, prefs).into_iter().find(|(_, v)| *v == current)
+            field_options(field, quality, direct_play, prefs, local.preference::<HdrOverlayBrightnessPref>()).into_iter().find(|(_, v)| *v == current)
                 .map_or_else(|| plx_os::i18n::msg::settings_audio_not_set().into(), |(s, _)| s)
         }
     }
@@ -992,7 +991,7 @@ fn resolve_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
     }
 }
 fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
-    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView) -> Vec<(String, Value)> {
+    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, hdr: HdrOverlayBrightness) -> Vec<(String, Value)> {
     let kind = match field { PickerKind::IntroSkip => Some(plx_data::metadata::MarkerKind::Intro),
         PickerKind::CreditsSkip => Some(plx_data::metadata::MarkerKind::Credits), _ => None };
     if let Some(kind) = kind {
@@ -1001,7 +1000,7 @@ fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
             if kind == plx_data::metadata::MarkerKind::Intro { Value::IntroSkip(mode, marker.scope) }
             else { Value::CreditsSkip(mode, marker.scope) })).collect();
     }
-    field_options(field, quality, direct_play, prefs)
+    field_options(field, quality, direct_play, prefs, hdr)
 }
 fn field_readout_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
     prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, local: &crate::registry::ScreenInputs) -> String {

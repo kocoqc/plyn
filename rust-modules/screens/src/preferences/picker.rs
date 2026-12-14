@@ -73,6 +73,10 @@ pub struct PickerPage {
     /// The cadence a held Left/Right steps the HDR overlay brightness at — the player
     /// panels' own gate, reused rather than a second copy of it living here.
     repeat: RepeatGate,
+    /// The HDR stepper's working percent, seeded from the captured preference at open and
+    /// stepped locally (the subtitle style page's own shape): a step reads this, never the
+    /// ambient live cell, so repeats accumulate before the executor republishes inputs.
+    hdr: HdrOverlayBrightness,
 }
 
 /// The picker's rows as a [`Form`], from plain inputs: one `Choice` per option (checked when it is
@@ -95,12 +99,15 @@ impl PickerPage {
                 quality: inputs.preference::<QualityPref>(), direct_play: inputs.preference::<DirectPlayModePref>(),
                 checked: u32::MAX, confirming: false, affirmative: false, alert_scroll: 0 },
             copy: String::new(), txn: Txn::new(true, &inputs.profile),
-            repeat: RepeatGate::IDLE,
+            repeat: RepeatGate::IDLE, hdr: inputs.preference::<HdrOverlayBrightnessPref>(),
             alert: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, plx_os::i18n::msg::settings_cancel_c(), plx_os::i18n::msg::settings_playback_enable_force_c()) };
         s.rebuild(true);
         s
     }
     fn current(&self) -> Value {
+        if self.state.field == PickerKind::HdrOverlay {
+            return Value::HdrOverlay(self.hdr);
+        }
         resolve_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs, self.inputs.session.ui_resolution(), &self.inputs)
     }
     /// Whether the STORED setting already is `value`, for the profile seated now. Only an optimistic field (any
@@ -126,7 +133,7 @@ impl PickerPage {
     /// moment a pick is made (before the write lands), so this can move without a receipt.
     fn checked_position(&self) -> u32 {
         let current = self.current();
-        options_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs)
+        options_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs, self.hdr)
             .iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32)
     }
     /// Whether the HDR stepper row still shows a percent the live value has moved past. The
@@ -136,8 +143,7 @@ impl PickerPage {
         if self.state.field != PickerKind::HdrOverlay {
             return false;
         }
-        let live = plx_media::route::hdr_overlay_brightness();
-        !matches!(self.form.selected_id(), Some(OptionId::Choice(Value::HdrOverlay(v))) if *v == live)
+        !matches!(self.form.selected_id(), Some(OptionId::Choice(Value::HdrOverlay(v))) if *v == self.hdr)
     }
     /// Step the HDR overlay brightness one 5% rung. A fresh press steps at once; a held key
     /// is paced by the player panels' own cadence gate, so holding Right sweeps 0 to 100 in
@@ -155,12 +161,13 @@ impl PickerPage {
             }
             Edge::Up => return,
         }
-        let current = plx_media::route::hdr_overlay_brightness();
+        let current = self.hdr;
         let step = HdrOverlayBrightness::STEP as i8;
         let next = current.stepped(if key == Key::Left { -step } else { step });
         if next == current {
             return; // At a limit: no write, no churn.
         }
+        self.hdr = next;
         self.publish_hdr_overlay_live(next, fx);
     }
     /// Publish an HDR step through the Settings write door without registering a receipt:
@@ -201,7 +208,7 @@ impl PickerPage {
         self.state.confirming = self.alert.is_open(); self.state.affirmative = self.alert.choice();
         self.state.alert_scroll = self.alert.scroll_target_bits();
         let current = self.current();
-        let options = options_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs);
+        let options = options_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs, self.hdr);
         self.state.checked = options.iter().position(|(_, v)| *v == current).map_or(u32::MAX, |i| i as u32);
         let keep = if seat_current { OptionId::Choice(current.clone()) } else {
             self.form.selected_id().cloned().unwrap_or_else(|| OptionId::Choice(current.clone())) };

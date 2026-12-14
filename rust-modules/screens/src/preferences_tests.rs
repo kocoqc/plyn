@@ -177,7 +177,7 @@ fn account_constructor_is_inert_and_first_enter_emits_one_load_effect() {
 #[test]
 fn both_language_pickers_offer_the_full_catalog_and_an_empty_preference() {
     for field in [PickerKind::AudioLanguage, PickerKind::SubtitleLanguage] {
-        let options = field_options(field, Quality::Original, DirectPlayMode::Auto, None);
+        let options = field_options(field, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
         assert_eq!(options.len(), plx_plex::plex::languages::picker().count() + 1);
         assert_eq!(options[0].1, Value::Language(String::new()));
         assert!(options.len() > 100);
@@ -285,7 +285,7 @@ fn the_continue_watching_row_defaults_to_open_details_and_its_picker_saves_the_p
 
     let prefs = AudioPreferences::default();
     let readout = field_readout(PickerKind::DeckPress, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
-    let options = field_options(PickerKind::DeckPress, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    let options = field_options(PickerKind::DeckPress, Quality::Original, DirectPlayMode::Auto, Some(&prefs), HdrOverlayBrightness::default());
     let current = resolve_value(PickerKind::DeckPress, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
     assert_eq!(readout, "Open details");
     assert_eq!(current, Value::DeckPress(DeckPress::Details));
@@ -316,7 +316,7 @@ fn the_playback_engine_row_defaults_to_standard_and_its_picker_saves_the_opt_in(
 
     let prefs = AudioPreferences::default();
     let readout = field_readout(PickerKind::UriEngine, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
-    let options = field_options(PickerKind::UriEngine, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    let options = field_options(PickerKind::UriEngine, Quality::Original, DirectPlayMode::Auto, Some(&prefs), HdrOverlayBrightness::default());
     let current = resolve_value(PickerKind::UriEngine, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
     assert_eq!(readout, "Standard");
     assert_eq!(current, Value::UriEngine(UriEngine::Off));
@@ -351,7 +351,7 @@ fn the_remote_control_row_defaults_to_on_and_its_picker_saves_the_choice() {
 
     let prefs = AudioPreferences::default();
     let readout = field_readout(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
-    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, Some(&prefs), HdrOverlayBrightness::default());
     let current = resolve_value(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, Some(&prefs), crate::registry::empty_fixture());
     assert_eq!(readout, "On");
     assert_eq!(current, Value::RemoteControl(RemoteControl::On));
@@ -497,12 +497,12 @@ fn automatic_marker_settings_use_separate_grants_and_captured_scope() {
     inputs.marker_prefs = MarkerPrefsView { scope: 9, intro_granted: true, ..Default::default() };
     assert!(fields_of(&inputs).contains(&PickerKind::IntroSkip));
     assert!(!fields_of(&inputs).contains(&PickerKind::CreditsSkip));
-    assert_eq!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs),
+    assert_eq!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs, HdrOverlayBrightness::default()),
         MarkerSkipMode::LADDER.into_iter().map(|m| (marker_label(m).into(), Value::IntroSkip(m, 9))).collect::<Vec<_>>());
     inputs.marker_prefs.credits_granted = true;
     assert!(fields_of(&inputs).contains(&PickerKind::CreditsSkip));
     inputs.marker_prefs = Default::default();
-    assert!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs).is_empty());
+    assert!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs, HdrOverlayBrightness::default()).is_empty());
 }
 
 // ---- Settings v2 stage 2: the groups, the rows each page lists and the sentences they state -------

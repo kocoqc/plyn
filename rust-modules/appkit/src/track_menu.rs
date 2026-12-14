@@ -2646,6 +2646,8 @@ pub fn subtitle_font_label(font: SubtitleFont) -> &'static str {
         SubtitleFont::Inter => msg::settings_subtitle_style_font_inter(),
         SubtitleFont::LgDisplay => msg::settings_subtitle_style_font_lg_display(),
         SubtitleFont::Arimo => msg::settings_subtitle_style_font_arimo(),
+        SubtitleFont::BeVietnamPro => msg::settings_subtitle_style_font_be_vietnam_pro(),
+        SubtitleFont::Roboto => msg::settings_subtitle_style_font_roboto(),
     }
 }
 

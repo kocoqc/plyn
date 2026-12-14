@@ -1694,7 +1694,7 @@ for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf", "pkg
     check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
 # The subtitle Font choice's shipped face (SIL OFL 1.1, notices 2.3): the same gate, so a stand-in
 # under a subfont-*.ttf name cannot ship either.
-SUBTITLE_FONTS = {"pkg/subfont-arimo-bold.ttf": "Arimo"}
+SUBTITLE_FONTS = {"pkg/subfont-arimo-bold.ttf": "Arimo", "pkg/subfont-bevietnampro-bold.ttf": "Be Vietnam Pro", "pkg/subfont-roboto-bold.ttf": "Roboto"}
 for f, want in SUBTITLE_FONTS.items():
     fam = font_family(ROOT / f)
     check(fam == want, f"{f} family={fam!r} is the shipped {want!r}")
@@ -1830,7 +1830,7 @@ expected = {
     "le-roots.pem",
     # The subtitle Font choice's shipped face with its licence, and the Subtitle style page's sample
     # scenes: without them Arimo silently draws as Inter and the page shows its plain ground.
-    "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
+    "subfont-arimo-bold.ttf", "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
 data_blob = None

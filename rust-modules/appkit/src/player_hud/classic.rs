@@ -239,8 +239,8 @@ pub fn ctrl_row_hit_rect() -> Rect {
     Rect::new(CTRL_RIGHT - w, CTRL_Y, w, CTRL_H)
 }
 
-/// The bottom tab pills' labels: Info always, Chapters only when the item has any; `None` is a
-/// tab the row does not carry.
+/// The bottom tab pills' labels by tab index, for the pills a package draws (classic draws Chapters
+/// alone, Info having folded into More); `None` is a tab the row does not carry.
 pub(super) fn tab_labels(has_chapters: bool) -> [Option<&'static str>; HUD_TABS] {
     [
         Some(plx_os::i18n::msg::widgets_player_info()),

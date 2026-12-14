@@ -1798,12 +1798,39 @@ impl PlayerScreen {
             // landing arrives as `FocusMoved` and `step` carries the travel's side effects. A
             // repeat or release is swallowed, as a held UP never walked the ring. A transport
             // that is hidden spends the press on being raised, and moves nothing.
+            //
+            // **DOWN shows Chapters at once** when the item has chapters and no section is open:
+            // from a hidden transport (the playing film), from the tab row, and from a scrubber
+            // whose next group down is the tabs or nothing (classic's bar, where Down used to land
+            // on the pills). Down from the control row, and from a scrubber with the row below it
+            // (the reference), still travels, so the transport's own navigation is unchanged; with
+            // no chapters Down raises the transport and otherwise travels as before, there being no
+            // tab row under classic's bar to land on. The press asks the same
+            // `toggle_section` a Chapters pill's OK asks, so the strip opens and seats as it does
+            // from the pill.
             Key::Up | Key::Down => {
                 if at_edge {
                     return self.answer_edge(key, focused, plx_appkit::chapters_panel::has_chapters(meta), now, fx);
                 }
                 if edge != Edge::Down {
                     return Handled::Yes;
+                }
+                if key == Key::Down && !live && !self.hud.sections.any()
+                    && plx_appkit::chapters_panel::has_chapters(meta)
+                {
+                    let order = self.travel_order(true);
+                    let below_scrub = order.groups().iter().position(|g| *g == GROUP_SCRUB)
+                        .and_then(|at| order.groups().get(at + 1).copied());
+                    let opens = !self.hud.visible_at_press
+                        || self.hud.nav.focus == GROUP_TABS
+                        || (self.hud.nav.focus == GROUP_SCRUB
+                            && matches!(below_scrub, None | Some(GROUP_TABS)));
+                    if opens {
+                        Self::ask(fx, PlayerReq::Command(HudCommand::ToggleSection(Section::Chapters)));
+                        self.hud.extend(now, input::HUD_LINGER_MS);
+                        self.publish();
+                        return Handled::Yes;
+                    }
                 }
                 if !self.hud.visible_at_press {
                     self.hud.nav.focus = self.rest_group();
@@ -2145,9 +2172,18 @@ impl PlayerScreen {
             // Horizontal row travel is delegated to FocusEngine in handle_key.
             input::ScrubPress::Row => {}
             input::ScrubPress::Tabs => {
-                let max_tab = if plx_appkit::chapters_panel::has_chapters(meta) { 1 } else { 0 };
-                self.hud.nav.tab =
-                    (self.hud.nav.tab + if fwd { 1 } else { -1 }).clamp(0, max_tab);
+                // step to the next DRAWN pill in that direction, staying put at the end of them
+                let drawn = self.drawn_tabs(plx_appkit::chapters_panel::has_chapters(meta));
+                let step = if fwd { 1 } else { -1 };
+                let mut tab = self.hud.nav.tab;
+                loop {
+                    tab += step;
+                    if !(0..drawn.len() as i32).contains(&tab) { break; }
+                    if drawn[tab as usize] {
+                        self.hud.nav.tab = tab;
+                        break;
+                    }
+                }
                 // the tab pill the engine holds follows, or OK would open the one just left
                 Self::repair_focus(fx, GROUP_TABS);
             }
@@ -2364,6 +2400,13 @@ impl PlayerScreen {
 
     fn rest_group(&self) -> GroupId {
         GROUP_SCRUB
+    }
+
+    /// **The tab pills the layout draws this frame**, by tab index: a package may carry one section's
+    /// pill and not the other's (classic carries Chapters alone, Info having folded into More), so a
+    /// seat or a step that assumed both would land on a pill that is not there.
+    fn drawn_tabs(&self, chapters: bool) -> [bool; 2] {
+        self.geometry_for(chapters).tabs.map(|pill| pill.is_some())
     }
 
     /// **The control that opened the open section focus is leaving**, when it is in group `into`: where the key
@@ -2623,7 +2666,7 @@ impl PlayerScreen {
 
     /// **The folded rows More's root lists** for the content playing: the commands the compiled package places in
     /// no reachable state (R2), each kept only when the app's own predicate for it holds on this frame's model
-    /// ([`plx_appkit::more_menu::folded_rows`]). Classic's list is empty, and so is every list while the failure
+    /// ([`plx_appkit::more_menu::folded_rows`]). Classic's list is Info alone, and every list is empty while the failure
     /// read-out owns the frame: its Change Quality opens More over a failed playback, and a root with a section or a
     /// seek in it would give the read-out a route it never had.
     pub fn more_folds(&self, meta: plx_data::metadata::MetadataView<'_>) -> Vec<plx_appkit::more_menu::FoldedRow> {
@@ -3005,8 +3048,15 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Focusable<H> for PlayerScree
             // the control that opened the section focus is leaving, when it is a tab; else the tab the user last
             // stood on (a move down from the scrubber returns to it), held to the tabs this item has
             GROUP_TABS => self.opener_to_land_on(g, cx).unwrap_or_else(|| {
-                let last = if plx_appkit::chapters_panel::has_chapters(H::metadata(cx)) { 1 } else { 0 };
-                player_hud::ELEM_TAB_BASE + self.hud.nav.tab.clamp(0, last) as u32
+                // the tab last stood on when the layout still draws it, else the first pill it does draw
+                let drawn = self.drawn_tabs(plx_appkit::chapters_panel::has_chapters(H::metadata(cx)));
+                let want = self.hud.nav.tab.clamp(0, drawn.len() as i32 - 1);
+                let tab = if drawn[want as usize] {
+                    want
+                } else {
+                    drawn.iter().position(|d| *d).map_or(want, |at| at as i32)
+                };
+                player_hud::ELEM_TAB_BASE + tab as u32
             }),
             GROUP_FAILURE => player_hud::ELEM_FAILURE_BASE,
             GROUP_REPAIR => REPAIR_CANCEL,
@@ -3868,17 +3918,17 @@ pub(crate) mod step_ladder_tests {
 
     /// The census's other half: a control the frame does NOT draw registers no stop, so a click
     /// there reaches the picture (play/pause) rather than a blind action. A hidden HUD registers
-    /// nothing; with a modal section (Info) over the middle only the tabs and the section's own
-    /// buttons remain, never the scrubber or the row.
+    /// nothing; with a modal section (Info) over the middle only the section's own buttons remain
+    /// (and the Chapters pill, when the item has chapters), never the scrubber or the row.
     #[test]
     fn a_control_the_frame_does_not_draw_registers_no_stop() {
-        use plx_appkit::player_hud::{ELEM_SECTION_BASE, ELEM_TAB_BASE};
+        use plx_appkit::player_hud::ELEM_SECTION_BASE;
         use plx_ui::screen::DrawFrame;
         let _g = plx_base::testlock::serial();
         for (info_open, hud_drawn, want) in [
             (false, false, vec![]),
             (true, false, vec![]),
-            (true, true, vec![ELEM_TAB_BASE, ELEM_SECTION_BASE, ELEM_SECTION_BASE + 1]),
+            (true, true, vec![ELEM_SECTION_BASE, ELEM_SECTION_BASE + 1]),
         ] {
             let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
             if info_open {
@@ -4201,11 +4251,12 @@ pub(crate) mod step_ladder_tests {
         let failure_n = failure.actions().len() as u32;
         assert!(failure_n >= 1, "Back is always offered");
         let cases: [(&str, ControlSlot, Busy, Vec<u32>); 5] = [
-            ("discs", ControlSlot::Discs(player_hud::Controls::NONE), Busy::None, [(2..5).map(|i| ELEM_CONTROL_BASE + i).collect::<Vec<_>>(), vec![ELEM_TAB_BASE]].concat()),
+            // no chapters in this fixture, so classic draws no tab pill for the D-pad to reach
+            ("discs", ControlSlot::Discs(player_hud::Controls::NONE), Busy::None, (2..5).map(|i| ELEM_CONTROL_BASE + i).collect::<Vec<_>>()),
             ("episode", ControlSlot::Discs(player_hud::Controls { previous: true, next: true }),
-                Busy::None, [row(5), vec![ELEM_TAB_BASE]].concat()),
-            ("skip", skip, Busy::None, [row(1), vec![ELEM_TAB_BASE]].concat()),
-            ("up next", up_next, Busy::None, [row(2), vec![ELEM_TAB_BASE]].concat()),
+                Busy::None, row(5)),
+            ("skip", skip, Busy::None, row(1)),
+            ("up next", up_next, Busy::None, row(2)),
             ("failed", ControlSlot::Discs(player_hud::Controls::NONE), failed, (0..failure_n).map(|i| ELEM_FAILURE_BASE + i).collect()),
         ];
         for (name, slot, busy, controls) in cases {
@@ -4631,8 +4682,9 @@ pub(crate) mod step_ladder_tests {
         assert!(reqs.is_empty() && !page.hud.dismissed, "the release edge neither hides nor leaves");
     }
 
-    /// Port of `key_player_updown`: from the scrubber, UP walks to the control row and DOWN to the
-    /// tabs; from either, the return trip goes back to the scrubber.
+    /// Port of `key_player_updown`: from the scrubber, UP walks to the control row. This fixture has
+    /// no chapters, so DOWN from the scrubber stays put (classic draws no tab row without chapters,
+    /// Info having folded into More); the chapters shortcut itself is pinned in `hud_pins_tests`.
     #[test]
     fn updown_walks_the_huds_three_rows() {
         let _g = plx_base::testlock::serial();
@@ -4647,12 +4699,9 @@ pub(crate) mod step_ladder_tests {
         assert_eq!(rig.current(), Some(player_hud::ELEM_SCRUB), "…and the engine is home too");
         rig.key(&mut page, SDLK_DOWN, 0, Edge::Down, 1_000);
         assert_eq!(page.hud.nav.focus, GROUP_SCRUB, "the first Down reveals the hidden HUD");
-        rig.key(&mut page, SDLK_DOWN, 0, Edge::Down, 1_000);
-        assert_eq!(page.hud.nav.focus, GROUP_TABS, "scrubber -> tabs");
-        rig.key(&mut page, SDLK_DOWN, 0, Edge::Down, 1_000);
-        assert_eq!(page.hud.nav.focus, GROUP_TABS, "tabs has nothing below: stays");
-        rig.key(&mut page, SDLK_UP, 0, Edge::Down, 1_000);
-        assert_eq!(page.hud.nav.focus, GROUP_SCRUB, "tabs -> scrubber");
+        let (_, reqs) = rig.key(&mut page, SDLK_DOWN, 0, Edge::Down, 1_000);
+        assert_eq!(page.hud.nav.focus, GROUP_SCRUB, "no chapters: Down stays on the scrubber");
+        assert!(reqs.is_empty(), "and asks for nothing: {reqs:?}");
     }
 
     /// OK on the control row is the ENGINE's press, not the page's: the key is left unhandled so the
@@ -4757,11 +4806,16 @@ pub(crate) mod step_ladder_tests {
     }
 
     /// OK on the tabs row opens the named overlay AT ONCE — port of `key_ok`'s `focus == 2` arm,
-    /// now read off the element the engine holds.
+    /// now read off the element the engine holds. The `tabs` fixture carries the Info pill classic
+    /// folded into More.
     #[test]
     fn ok_on_the_tabs_row_asks_to_toggle_the_named_section() {
         let _g = plx_base::testlock::serial();
-        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        let bytes = plx_appkit::hud_format::fixtures::bytes("tabs");
+        let package = plx_appkit::player_hud::loaded::load(&bytes, "0.0.0-test", plx_os::i18n::english(), &plx_ui::fixture::FixtureMeasure)
+            .expect("the tabs fixture loads")
+            .compiled;
+        let mut page = PlayerScreen::new(ENTRY, package);
         fresh(&mut page);
         page.hud.nav.focus = GROUP_TABS;
         page.hud.nav.tab = 0;
@@ -4817,7 +4871,7 @@ pub(crate) mod step_ladder_tests {
     }
 
     /// **The HUD's elements have ids, named from its geometry and never from content**, and each id
-    /// finds its element again: the scrubber, each classic disc by its command, and the Info tab. A
+    /// finds its element again: the scrubber and each classic disc by its command. A
     /// disc the row cannot use (Previous and Next on a film) is a cell the group counts and no
     /// element: it has no id, by its command or by its position.
     #[test]
@@ -4846,7 +4900,8 @@ pub(crate) mod step_ladder_tests {
         ] {
             assert_eq!(by_id(id), Some(player_hud::control_elem(ordinal)), "{id} is classic's control {ordinal}");
         }
-        assert_eq!(by_id("tab.info"), Some(player_hud::ELEM_TAB_BASE));
+        assert_eq!(by_id("tab.info"), None, "classic draws no Info pill: it folds into More");
+        assert_eq!(by_id("tab.chapters"), None, "and no Chapters pill without chapters");
         assert_eq!(by_id("control.5"), None, "classic has five controls");
         for id in ["control.previous", "control.next", "control.0", "control.1"] {
             assert_eq!(by_id(id), None, "{id}: a film's row has no Previous or Next to name");
@@ -5181,7 +5236,7 @@ pub(crate) mod step_ladder_tests {
         let page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
         let mut groups = Vec::new();
         Focusable::<TestHost>::groups(&page, &cx(), &mut groups);
-        assert!(groups.len() >= 3, "scrubber, control row, tabs at least");
+        assert!(groups.len() >= 2, "scrubber and control row at least (no tab row without chapters)");
         for g in &groups {
             let seated = Focusable::<TestHost>::seat(
                 &page,
@@ -5737,7 +5792,7 @@ mod scrub_ownership_tests {
         let mut page = page_on_the_bar();
         step(&mut page, 1_000);
         let before = elems(&page);
-        assert!(before.contains(&(player_hud::ELEM_CONTROL_BASE + player_hud::BTN_SUBTITLES as u32)) && before.contains(&player_hud::ELEM_TAB_BASE));
+        assert!(before.contains(&(player_hud::ELEM_CONTROL_BASE + player_hud::BTN_SUBTITLES as u32)), "the row is registered: {before:?}");
         assert!(before.contains(&player_hud::ELEM_SCRUB));
 
         plx_media::player::TX.scrub_ns.store(60_000_000_000, Relaxed);
@@ -6233,7 +6288,7 @@ mod scrub_ownership_tests {
     }
 
     /// **B.8 — whatever else takes the page cancels the target; none of them commits it.** A panel
-    /// opening or the capsule rising over the transport, leaving the scrubber with UP or DOWN, a
+    /// opening or the capsule rising over the transport, leaving the scrubber with UP, a
     /// Skip offer raising the control row, the control row's own press, and a teardown.
     #[test]
     fn whatever_else_takes_the_page_cancels_the_target_and_never_commits_it() {
@@ -6262,13 +6317,23 @@ mod scrub_ownership_tests {
             page.set_hud_policy(policy);
             settled(&mut page, &format!("{policy:?}"));
         }
-        for sym in [SDLK_UP, SDLK_DOWN] {
+        {
             let mut page = pending();
             let mut rig = Rig::on_session(&page, ENTRY, &f.session);
-            let (_, reqs) = rig.key(&mut page, sym, 0, Edge::Down, 1_100);
+            let (_, reqs) = rig.key(&mut page, SDLK_UP, 0, Edge::Down, 1_100);
             assert!(seeks(reqs).is_empty());
             assert_ne!(page.hud.nav.focus, GROUP_SCRUB, "the fixture: the key left the scrubber");
             settled(&mut page, "leaving the scrubber");
+        }
+        {
+            // Down with no chapters to show stays on the scrubber (there is no tab row under it); the
+            // bottom-edge press still cancels the target, and never commits it.
+            let mut page = pending();
+            let mut rig = Rig::on_session(&page, ENTRY, &f.session);
+            let (_, reqs) = rig.key(&mut page, SDLK_DOWN, 0, Edge::Down, 1_100);
+            assert!(seeks(reqs).is_empty());
+            assert_eq!(page.hud.nav.focus, GROUP_SCRUB);
+            settled(&mut page, "a Down that went nowhere");
         }
         let mut page = pending();
         page.raise_for_offer(1_100, 0);

@@ -298,7 +298,8 @@ mod tests {
     #[test]
     fn each_group_links_to_its_neighbours_both_ways() {
         let mut out = Vec::new();
-        let order = order(&classic_for_test(), 0, ControlSlot::Discs(Controls { previous: false, next: false }), false, false);
+        // with chapters, so classic's Chapters pill gives the tab group its stop
+        let order = order(&classic_for_test(), 0, ControlSlot::Discs(Controls { previous: false, next: false }), true, false);
         order.links(&mut out);
         let link = |from, dir, to| Link { from, dir, to };
         assert_eq!(out.len(), 4);

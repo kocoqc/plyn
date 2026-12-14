@@ -791,16 +791,19 @@ seconds on the primary button instead of the legacy ten-second clock.
   More row (`toggle_stats`, the Options switch) never folds. Reachability can therefore never fail except
   by R1; lint lists the folded commands as information. A section only a fold row opens is compiled like any
   other (the compiler's walk adds the state the row reaches, `explore_with_folds`; the rules' own graph above does
-  not), so it opens, travels and closes as from a tab.
+  not), so it opens, travels and closes as from a tab. A section opener is judged on the rules' graph (a fold
+  row cannot make its own section look placed), while every other command is judged with the fold-opened states
+  included: a command inside a section More opens is reachable through that row and does not fold beside it.
 - R3. A `toggle_section {section: s}` control implies a band with `when: panel.s` (lint error otherwise: an
   opener with nothing to open); a section band with no opener is reachable through the fold.
 - R4. Both Up Next buttons are placed in `layout.up_next`, the countdown presentation sits on or in
   `play_next`'s rect and is never absent while running (an auto-advance the viewer cannot see coming is the
   failure).
-- Classic passes as it is: it places previous, next, subtitles, audio and more in the root; its tab pills
-  carry `toggle_section` in every state; its Info section places `from_beginning` and `go_to_detail`. Its
-  modal sections hide the row, and BACK returns to compact (F18); its stand-ins replace the discs and the
-  slot returns to Discs. Nothing folds.
+- Classic passes as it is: it places previous, next, subtitles, audio and more in the root; its Chapters pill
+  carries `toggle_section` whenever chapters exist; its Info section places `from_beginning` and
+  `go_to_detail`. Its modal sections hide the row, and BACK returns to compact (F18); its stand-ins replace
+  the discs and the slot returns to Discs. Only Info folds: classic draws no Info pill, so More's root lists
+  it, and its two actions are reached inside the page that row opens.
 - The reference passes: it places everything but `open_tracks {tab: audio}`, which it reaches anyway because
   the track menu holds both tabs (F15): the fold treats `open_tracks` as ONE command whose tab is an opening
   address, so it folds only when neither tab is placed. `from_beginning` and `go_to_detail` fold into More.
@@ -1449,19 +1452,21 @@ at 57-59, the bursts below). PR8's strip runs had no chapter thumbnails and drew
 | pair | class | package, state, slot, language | GPU_ACTIVE (M cycles a frame) | draw ops | glyph runs | texture bytes | blended px |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | compact | reference, an episode, Discs, en | 3.72 | **13** | 4 | 102912 | 838253 |
-| 2 | compact | classic, an episode, Up Next, nl | 5.44 | 10 | **9** | **256120** | 978752 |
-| 3 | compact | classic, an episode, Up Next, pl | 5.50 | 10 | 9 | 215064 | **985088** |
+| 2 | compact | classic, an episode, Up Next, nl | 5.44 | 9 | **8** | **256120** | 972544 |
+| 3 | compact | classic, an episode, Up Next, pl | 5.50 | 9 | 8 | 215064 | **973056** |
 | 4 | one section | reference Chapters, an episode, Discs, en (ten strip cards, walked to a scrolled rest) | 5.15 | **55** | **25** | 963712 | 1274323 |
-| 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, walked to a scrolled rest) | 5.18 | 25 | 16 | **1306368** | 919296 |
-| 6 | one section | classic Info, an episode, Discs, be | 7.02 | 10 | 14 | 230400 | **1395492** |
+| 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, walked to a scrolled rest) | 5.18 | 24 | 15 | **1306368** | 913088 |
+| 6 | one section | classic Info, an episode, Discs, be | 7.02 | 9 | 13 | 230400 | **1386084** |
 | 7 | two sections | reference Chapters and Info, an episode, Discs, en (ten strip cards, walked to a scrolled rest) | 5.17 | **62** | **32** | **970944** | **1592851** |
 
 The bold figure is a class's ceiling in that term and the pair it came from (the count of draw ops and glyph runs
 does not move with the language: every language ties). Classic's Chapters has no discs while a section is open (its
 transport bands are `when: "!sections"`), so its texture bytes are the seven cards alone. PR8's other runs stand, in
-English, and are under every ceiling (none draws a strip): classic's film with chapters (4.33; 9, 6, 49152, 945408),
-classic's episode with no chapters (4.17; 10, 5, 81920, 942912), the reference's film (3.73; 11, 4, 81280, 838253) and
-classic's Info on a film (6.84; 10, 14, 230400, 1383936). Pair 6 is the heaviest state measured on the television. The class is
+English, and are under every ceiling (none draws a strip): classic's film with chapters (4.33; 8, 5, 49152, 939200),
+classic's episode with no chapters (4.17; 9, 4, 81920, 936704), the reference's film (3.73; 11, 4, 81280, 838253) and
+classic's Info on a film (6.84; 9, 13, 230400, 1377728). Classic's costs are recomputed since its Info pill folded
+into More; the GPU figures were measured with the pill drawn, so each classic state now costs strictly less than
+the frame the television ran. Pair 6 is the heaviest state measured on the television. The class is
 the number of open sections; the slot (Discs, Up Next, Skip) never changes it. Not every one of the 330 rows was run: a
 row is admitted because it costs no more in each term than the states that were. The terms are the compiler's
 accounting, not the GPU's, so a package under every term can still read more GPU_ACTIVE than a measured state; PR12

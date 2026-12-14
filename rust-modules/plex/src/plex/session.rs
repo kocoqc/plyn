@@ -1071,8 +1071,9 @@ impl SubtitleTone {
 /// `FontFace` holds each face's family, file and metrics); authored ASS/SSA keeps its own fonts and
 /// picture subtitles have none. Absence is `Inter`, the face every build before this preference
 /// drew. `LgDisplay` is the television's own system typeface, read from the set's font directory
-/// rather than shipped; a set without it draws Inter. `Arimo` (Arial's metrics, the classic subtitle
-/// look) is the one face the package ships for this, covering Latin, Greek, Cyrillic and Hebrew. A
+/// rather than shipped; a set without it draws Inter. The faces the package ships for this are
+/// `Arimo` (Arial's metrics, the classic subtitle look; Latin, Greek, Cyrillic and Hebrew),
+/// `BeVietnamPro` (Latin and Vietnamese) and `Roboto` (Latin, Greek, Cyrillic and Vietnamese). A
 /// letter a face lacks is drawn in Inter or the Noto faces. Spelling on disk is explicit, like every
 /// other persisted ladder here.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1084,11 +1085,15 @@ pub enum SubtitleFont {
     LgDisplay,
     #[serde(rename = "arimo")]
     Arimo,
+    #[serde(rename = "be_vietnam_pro")]
+    BeVietnamPro,
+    #[serde(rename = "roboto")]
+    Roboto,
 }
 
 impl SubtitleFont {
     /// Every face, in the order the subtitle style page's Font row steps through them.
-    pub const LADDER: [SubtitleFont; 3] = [SubtitleFont::Inter, SubtitleFont::LgDisplay, SubtitleFont::Arimo];
+    pub const LADDER: [SubtitleFont; 5] = [SubtitleFont::Inter, SubtitleFont::LgDisplay, SubtitleFont::Arimo, SubtitleFont::BeVietnamPro, SubtitleFont::Roboto];
 
     /// An in-memory index back to a face (the live cell packs it): out of range is `Inter`, never a
     /// neighbouring face, for the reason [`SubtitleTone::from_index`] gives.

@@ -165,6 +165,11 @@ mod tests {
         assert!(!covers(&arimo, "字幕はこう見えます"));
         assert!(caption_run(&arimo, 36, "字幕").is_none());
         assert!(!covers(&pkg.join("no-such-face.ttf"), "H"));
+        // the Vietnamese faces draw Vietnamese whole, stacked diacritics included
+        for file in ["subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf"] {
+            assert!(covers(&pkg.join(file), "Chẳng cần kỹ xảo, vẫn rõ từng chữ"), "{file}");
+        }
+        assert!(!covers(&pkg.join("subfont-bevietnampro-bold.ttf"), "Так будут выглядеть"), "no Cyrillic: the caller draws Inter");
     }
 }
 
@@ -178,7 +183,7 @@ mod native_tests {
     #[ignore = "needs the host libass-plx (make libass-host)"]
     fn a_shipped_subtitle_face_renders_a_line() {
         let pkg = super::super::rtl::asset_dir();
-        for file in ["subfont-arimo-bold.ttf"] {
+        for file in ["subfont-arimo-bold.ttf", "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf"] {
             let small = shape(&pkg.join(file), 36, "Hxg").unwrap_or_else(|| panic!("{file} rendered nothing"));
             let large = shape(&pkg.join(file), 72, "Hxg").unwrap();
             assert!(small.w > 20 && small.h > 20 && small.ascent > 0 && small.ascent < small.h, "{file}: {}x{} ascent {}", small.w, small.h, small.ascent);

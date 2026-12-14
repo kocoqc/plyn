@@ -422,5 +422,7 @@
   "settings.subtitle_style.font.inter": "Inter (par défaut)",
   "settings.subtitle_style.font.lg_display": "LG Display (celle du téléviseur)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (style Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (style Arial)",
+  "settings.subtitle_style.font.be_vietnam_pro": "Be Vietnam Pro",
+  "settings.subtitle_style.font.roboto": "Roboto"
 }

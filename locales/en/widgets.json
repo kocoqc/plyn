@@ -824,6 +824,30 @@
     "value": "Charcoal",
     "description": "tracks tone_charcoal"
   },
+  "widgets.tracks.outline": {
+    "value": "Outline",
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for the colour of the outline drawn around subtitle text. Left and Right step through the colours."
+  },
+  "widgets.tracks.outline_width": {
+    "value": "Outline width",
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for how thick the outline around subtitle text is, read out as a number (0 is no outline, 2 is the usual thickness). Short."
+  },
+  "widgets.tracks.tone_black": {
+    "value": "Black",
+    "description": "Subtitle outline colour option (the Outline row of the Subtitle style page and the player's Style page): black, the usual outline colour."
+  },
+  "widgets.tracks.tone_red": {
+    "value": "Red",
+    "description": "Subtitle outline colour option (the Outline row of the Subtitle style page and the player's Style page): red."
+  },
+  "widgets.tracks.tone_green": {
+    "value": "Green",
+    "description": "Subtitle outline colour option (the Outline row of the Subtitle style page and the player's Style page): green."
+  },
+  "widgets.tracks.tone_blue": {
+    "value": "Blue",
+    "description": "Subtitle outline colour option (the Outline row of the Subtitle style page and the player's Style page): blue."
+  },
   "widgets.runtime.main_thread": {
     "value": "MAIN THREAD {kind} {milliseconds}ms · {label}",
     "translate": false,

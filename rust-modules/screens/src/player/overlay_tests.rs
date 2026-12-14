@@ -945,9 +945,9 @@ fn a_style_pick_commits_without_dismissing_the_tracks_panel() {
     assert!(dismissed, "Off still commits and closes");
 }
 
-/// **Nav keys through the surface**: BACK and LEFT pop a sub-page (focus returns to the opener by
-/// id), BACK on the root dismisses, LEFT on the root is still the tab switch, and RIGHT on a Nav row
-/// enters it (and on anything else is the tab switch, as before).
+/// **Nav keys through the surface**: BACK pops a sub-page (focus returns to the opener by id)
+/// and dismisses the root; LEFT/RIGHT on a Style stepper step it in place and commit live over
+/// the playing film; LEFT on the root is still the tab switch, and RIGHT on a Nav row enters it.
 #[test]
 fn back_and_left_pop_a_sub_page_and_right_enters_a_nav_row() {
     use plx_ui::consts::{SDLK_LEFT, SDLK_RIGHT};
@@ -963,9 +963,27 @@ fn back_and_left_pop_a_sub_page_and_right_enters_a_nav_row() {
     assert!(!dismissed);
     assert_eq!(tracks_path(&page), [TrackPage::Style]);
 
-    // LEFT pops and lands back on the opener
-    let (_, _, dismissed) = press_at_edge(&mut page, SDLK_LEFT);
-    assert!(!dismissed, "LEFT on a sub-page is back, not a tab switch or a dismissal");
+    // LEFT on the Size stepper steps it down IN PLACE over the playing film: the commit is
+    // performed live, the panel and page stay, nothing dismisses or pauses
+    let (_, reqs, dismissed) = press_at_edge(&mut page, SDLK_LEFT);
+    assert!(!dismissed, "a Style step keeps the panel open");
+    assert_eq!(tracks_path(&page), [TrackPage::Style], "LEFT stepped, it did not pop");
+    assert!(
+        reqs.iter().any(|r| matches!(
+            r,
+            PlayerReq::CommitTrack(plx_appkit::track_menu::TrackCommit::SubtitleSize(_))
+        )),
+        "the step commits live: {reqs:?}"
+    );
+    assert!(!reqs.iter().any(|r| matches!(r, PlayerReq::Transport(_))), "the film keeps playing: {reqs:?}");
+    // RIGHT steps it back up, still in place
+    let (_, reqs, dismissed) = press_at_edge(&mut page, SDLK_RIGHT);
+    assert!(!dismissed);
+    assert_eq!(tracks_path(&page), [TrackPage::Style]);
+    assert!(reqs.iter().any(|r| matches!(r, PlayerReq::CommitTrack(_))), "{reqs:?}");
+    // BACK pops and lands back on the opener
+    let (_, _, dismissed) = press(&mut page, 0, WCODE_BACK, Edge::Down);
+    assert!(!dismissed, "BACK on a sub-page pops");
     assert!(tracks_path(&page).is_empty());
     assert_eq!(tracks_selected(&page), Some(TrackRow::Style), "focus returned to the opener by id");
 

@@ -9,7 +9,6 @@
 use super::ass::{self, Content, Event, Font, Origin, Source};
 use super::text_ass::{self, Align, AlignClass, ClipCue, TextDialect};
 use super::text_style::TextStyle;
-use plx_plex::plex::session::SubtitleTone;
 use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 
@@ -65,7 +64,7 @@ pub enum TrackHeader {
 struct AuthoredTrack {
     file: Arc<[u8]>,
     /// The pick the held header was built for.
-    tone: SubtitleTone,
+    picks: super::ass_ink::Picks,
     /// Whether the colour pick can reach this track at all: the FILE's header has a style whose primary
     /// is pure white ([`super::ass_ink::takes_colour`]). Read once here, from the file's bytes (the held
     /// header reads false under a colour that already took them), so a per-frame poll never parses.
@@ -279,10 +278,10 @@ impl Store {
         // for the header alone. A sidecar script, whose whole file is up to `SIDECAR_MAX_BYTES` (4 MiB),
         // does the same on a worker (`sidecar::start_recolour`).
         if let (Some(ink), Some(source)) = (self.authored.get_mut(&track), self.tracks.get_mut(&track)) {
-            if ink.tone != style.tone {
-                ink.tone = style.tone;
+            if ink.picks != style.into() {
+                ink.picks = style.into();
                 if let Content::Embedded { header, events, fonts } = &source.content {
-                    let wanted: Arc<[u8]> = super::ass_ink::recolour(&ink.file, style.tone).map_or_else(|| ink.file.clone(), Arc::from);
+                    let wanted: Arc<[u8]> = super::ass_ink::recolour(&ink.file, style.into()).map_or_else(|| ink.file.clone(), Arc::from);
                     if *header != wanted {
                         self.revision = self.revision.wrapping_add(1);
                         *source = Arc::new(Source {
@@ -392,9 +391,9 @@ impl Store {
                     self.seen.insert(track, events.iter().cloned().collect());
                     // the renderer's header is the file's with the viewer's colour taken into its white styles
                     let file: Arc<[u8]> = header.into();
-                    let held = super::ass_ink::recolour(&file, style.tone).map_or_else(|| file.clone(), Arc::from);
+                    let held = super::ass_ink::recolour(&file, style.into()).map_or_else(|| file.clone(), Arc::from);
                     let takes_colour = super::ass_ink::takes_colour(&file);
-                    self.authored.insert(track, AuthoredTrack { file, tone: style.tone, takes_colour });
+                    self.authored.insert(track, AuthoredTrack { file, picks: style.into(), takes_colour });
                     (Origin::Authored, held, events)
                 }
                 TrackHeader::Text(dialect) => {
@@ -1787,7 +1786,7 @@ mod tests {
         let after = s.selected_styled(0, yellow).unwrap();
         assert_eq!((after.id, after.origin), (before.id, Origin::Authored), "authored geometry, same identity");
         assert_eq!(after.revision, before.revision.wrapping_add(1), "one bump for the new pick");
-        assert_eq!(header_of(&after), super::super::ass_ink::recolour(&file, SubtitleTone::Yellow).unwrap());
+        assert_eq!(header_of(&after), super::super::ass_ink::recolour(&file, yellow.into()).unwrap());
         assert!(Arc::ptr_eq(&after, &s.selected_styled(0, yellow).unwrap()), "once only");
         let Content::Embedded { events, .. } = &after.content else { panic!() };
         assert_eq!(events.len(), 1, "the held events are untouched");

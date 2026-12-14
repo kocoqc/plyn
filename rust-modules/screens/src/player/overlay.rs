@@ -654,7 +654,9 @@ impl PlayerOverlayScreen {
     /// **The menu's own keys** (BACK, and LEFT / RIGHT once the engine reached this panel's group EDGE and re-delivered
     /// them under `EdgeRule::Screen`, §7.3 step 3): read by the menu component's one reader ([`keyed`]) and fed to the
     /// panel's one `step`, and this acts on what it answers. BACK pops a page, else closes the panel (silently, as the
-    /// old ladder did); LEFT pops a page; RIGHT enters a Nav row. What no row answers is [`TrackOk::Edge`] for Tracks,
+    /// old ladder did); LEFT pops a page; RIGHT enters a Nav row; on the Style page's stepper rows
+    /// LEFT and RIGHT instead step the field in place and the commit is performed live, over the
+    /// playing film, the panel staying open. What no row answers is [`TrackOk::Edge`] for Tracks,
     /// which spends it on the tab switch the keys re-address (LEFT shows Audio, RIGHT Subtitles); More has no tabs and
     /// leaves it. A held LEFT or RIGHT is swallowed by the reader: only the press acts.
     fn menu_key<H: AppLike + crate::registry::MetadataLike>(
@@ -679,6 +681,17 @@ impl PlayerOverlayScreen {
                         TrackOk::Edge => {
                             p.focus_tab(ps, H::metadata(cx), c_int::from(right));
                             false
+                        }
+                        // A Style stepper's LEFT/RIGHT step commits live over the playing film:
+                        // performed at once, the panel stays, nothing pauses or leaves.
+                        TrackOk::Commit { commit, keep_open } => {
+                            fx.push(Fx::App(AppFx::Player(PlayerReq::CommitTrack(commit))));
+                            if keep_open {
+                                self.moved(fx);
+                            } else {
+                                self.closing(fx);
+                            }
+                            !keep_open
                         }
                         answer => answer == TrackOk::Dismiss,
                     }

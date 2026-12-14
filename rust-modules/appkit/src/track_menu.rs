@@ -65,20 +65,23 @@
 //! remux the app cannot draw), Off is on screen, so the first group closes with one inert
 //! reason ([`track_rows::SubtitleRoute::memory_note`], `route::cur_memory_note`), absent everywhere else.
 //!
-//! **Style is a drill-in, and the Subtitles tab is a page stack** (`docs/player-submenus.md`). The
-//! Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`], whose Size, Position, Color and Font rows
-//! each read out their current value and push a picker page ([`TrackPage::Picker`]) of
-//! [`RowKind::Choice`] rows with the current rung checked: the named sizes, the three named positions,
-//! the colours and the fonts. A size or position set on Settings' subtitle style page that is none of
-//! the named ones is one more rung, its px, checked. Under them the Style editor row (a
-//! [`RowKind::Button`], [`TrackOk::OpenStyle`]) hands the viewer to that page, for a value between the
-//! rungs and the aspect-ratio previews. A push remembers the opener's id and the
-//! scroll ([`page_stack::Saved`]); a pop ([`TrackMenuState::pop`], LEFT or BACK, or a click on the title band,
+//! **Style adjusts in place over the playing film, and the Subtitles tab is a page stack**
+//! (`docs/player-submenus.md`). The Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`],
+//! whose Size, Position, Color, Font, Outline and Outline width rows are steppers reading out
+//! their current value (Size and Position in percent): LEFT and RIGHT step the focused field
+//! and commit live ([`TrackOk::Commit`]'s `keep_open`), the panel and page staying open and the
+//! film never pausing, so the caption changes on the picture under the viewer's eyes. OK on a
+//! field pushes its picker page ([`TrackPage::Picker`]) of [`RowKind::Choice`] rows with the
+//! current rung checked, for a named rung in one press; a size or position set on Settings'
+//! subtitle style page that is none of the named ones is one more rung, checked. Under them the
+//! Style editor row (a [`RowKind::Button`], [`TrackOk::OpenStyle`]) hands the viewer to that
+//! page, for the aspect-ratio previews. A push remembers the opener's id and the
+//! scroll ([`page_stack::Saved`]); a pop (BACK, or a click on the title band,
 //! whose pointer-only stop is [`TITLE_KEY`]) restores both, so focus returns to the row that opened
 //! the page by id. OK or RIGHT on a Nav row pushes ([`TrackMenuState::on_right`]); LEFT on the root
 //! is still the tab switch and BACK on the root dismisses. Every page opens on an explicit id
 //! (a [`Page`]'s `initial`, [`TrackCore::build_page`]). A picker pick commits live and leaves the panel and page
-//! open ([`TrackOk::Commit`]'s `keep_open`), so a run of picks is felt at once.
+//! open, so a run of picks is felt at once.
 //!
 //! **What Style can reach depends on the active renderer** ([`SubRenderer`]): only the client's
 //! plain-text caption follows Size, Position and Font, so under an image (PGS/VobSub) or native ASS/SSA
@@ -117,7 +120,7 @@
 //! single track stays open, and popping it lands on that track's direct row.
 use plx_data::metadata;
 use plx_data::metadata::sub_layout::{self, LangId, OtherLang, RowTarget, SubModel, SubRow};
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::geom::IndexElem;
 use plx_machine::machine::{Canon, GroupId};
@@ -214,10 +217,19 @@ pub enum StyleField {
     Position,
     Color,
     Font,
+    Outline,
+    OutlineWidth,
 }
 
 impl StyleField {
-    pub const ALL: [StyleField; 4] = [StyleField::Size, StyleField::Position, StyleField::Color, StyleField::Font];
+    pub const ALL: [StyleField; 6] = [
+        StyleField::Size,
+        StyleField::Position,
+        StyleField::Color,
+        StyleField::Font,
+        StyleField::Outline,
+        StyleField::OutlineWidth,
+    ];
 
     fn ordinal(self) -> u32 {
         self as u32
@@ -230,6 +242,8 @@ impl StyleField {
             Self::Position => "position",
             Self::Color => "color",
             Self::Font => "font",
+            Self::Outline => "outline",
+            Self::OutlineWidth => "outline_width",
         }
     }
 
@@ -240,6 +254,8 @@ impl StyleField {
             Self::Position => msg::widgets_tracks_style_position(),
             Self::Color => msg::widgets_tracks_color(),
             Self::Font => msg::widgets_tracks_style_font(),
+            Self::Outline => msg::widgets_tracks_outline(),
+            Self::OutlineWidth => msg::widgets_tracks_outline_width(),
         }
     }
 
@@ -251,6 +267,9 @@ impl StyleField {
             Self::Position => SubtitlePosition::PRESETS.len(),
             Self::Color => SubtitleTone::LADDER.len(),
             Self::Font => SubtitleFont::LADDER.len(),
+            Self::Outline => SubtitleOutlineTone::LADDER.len(),
+            // every half unit from no outline to the widest
+            Self::OutlineWidth => (SubtitleOutlineWidth::MAX_HALVES + 1) as usize,
         }
     }
 
@@ -261,6 +280,8 @@ impl StyleField {
             Self::Position => subtitle_position_label(SubtitlePosition::PRESETS.get(i).copied().unwrap_or_default()),
             Self::Color => subtitle_tone_label(SubtitleTone::from_index(i as u8)).into(),
             Self::Font => subtitle_font_label(SubtitleFont::from_index(i as u8)).into(),
+            Self::Outline => subtitle_outline_tone_label(SubtitleOutlineTone::from_index(i as u8)).into(),
+            Self::OutlineWidth => subtitle_outline_width_label(SubtitleOutlineWidth::from_halves(i as u16)),
         }
     }
 }
@@ -570,6 +591,10 @@ pub struct TrackCore {
     position: SubtitlePosition,
     /// The caption typeface the Font rows read out and check.
     font: SubtitleFont,
+    /// The caption outline colour the Outline rows read out and check.
+    outline_tone: SubtitleOutlineTone,
+    /// The caption outline thickness the Outline width rows read out and check.
+    outline_width: SubtitleOutlineWidth,
     /// What the television's own face draws, as the host captured it
     /// (`plx_media::player::text_style::system_face_letters`): what the font note says of LG Display.
     /// `None` says nothing of that face.
@@ -709,6 +734,11 @@ pub enum TrackCommit {
     SubtitlePosition(SubtitlePosition),
     /// The caption's typeface, picked on the Style > Font page (`route::select_subtitle_font`).
     SubtitleFont(SubtitleFont),
+    /// The caption's outline colour, stepped on the Style page or picked on its picker
+    /// (`route::select_subtitle_outline_tone`).
+    SubtitleOutlineTone(SubtitleOutlineTone),
+    /// The caption's outline thickness (`route::select_subtitle_outline_width`).
+    SubtitleOutlineWidth(SubtitleOutlineWidth),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -1136,6 +1166,8 @@ impl TrackCore {
             StyleField::Position => SubtitlePosition::PRESETS.iter().position(|p| *p == self.position).unwrap_or(field.rungs()),
             StyleField::Color => self.tone.index() as usize,
             StyleField::Font => self.font.index() as usize,
+            StyleField::Outline => self.outline_tone.index() as usize,
+            StyleField::OutlineWidth => self.outline_width.halves() as usize,
         }
     }
 
@@ -1143,9 +1175,25 @@ impl TrackCore {
     /// is none of the named rungs: its px.
     fn current_label(&self, field: StyleField) -> String {
         match field {
-            StyleField::Size => subtitle_size_label(self.size),
-            StyleField::Position => subtitle_position_label(self.position),
-            StyleField::Color | StyleField::Font => field.rung_label(self.current_rung(field)),
+            // percent read-outs, as Settings' subtitle style page prints them: the viewer steps
+            // these over the film and reads how far they have moved it, not a named rung
+            StyleField::Size => subtitle_size_percent_label(self.size),
+            StyleField::Position => subtitle_gap_percent_label(self.position),
+            StyleField::Color | StyleField::Font | StyleField::Outline | StyleField::OutlineWidth => {
+                field.rung_label(self.current_rung(field))
+            }
+        }
+    }
+
+    /// Whether `field` cannot reach the active subtitle's renderer, so its row is dim and
+    /// stepping it does nothing: only the client's plain-text caption follows Size, Position
+    /// and Font; the outline reaches plain text and an authored script's white-primary styles
+    /// but never a picture; Color reaches every renderer (a gray tints a picture).
+    fn field_locked(&self, field: StyleField) -> bool {
+        match field {
+            StyleField::Size | StyleField::Position | StyleField::Font => self.renderer != SubRenderer::Text,
+            StyleField::Outline | StyleField::OutlineWidth => self.renderer == SubRenderer::Image,
+            StyleField::Color => false,
         }
     }
 
@@ -1305,51 +1353,39 @@ impl TrackCore {
         self.search.as_ref()
     }
 
-    /// The Style page: one drill-in per field, each reading out its current value, then the Style editor
-    /// row. Under an image or styled subtitle Size, Position and Font are disabled (dim, focusable, inert)
-    /// and one note names why. Color stays pickable under every renderer: a gray tints any of them
+    /// The Style page: one stepper per field, each reading out its current value, then the Style editor
+    /// row. LEFT and RIGHT step the focused field in place over the playing film, committing live;
+    /// OK opens the field's picker page. Under an image or styled subtitle Size, Position and Font
+    /// are disabled (dim, focusable, inert) and one note names why; the outline rows lock only
+    /// under a picture. Color stays pickable under every renderer: a gray tints any of them
     /// (`player_hud::subtitle_tint`); Yellow reaches a synthesized text track and the pure-white
     /// primaries of an authored ASS/SSA script (`plx_media::player::ass_ink`), never a picture. Where the
-    /// media fact `takes_colour` says it cannot reach, [`Self::picker_form`] disables the Yellow rung and
-    /// the note on this page says why.
+    /// media fact `takes_colour` says it cannot reach, stepping Color skips the colour rungs (as
+    /// [`Self::picker_form`] disables them) and the note on this page says why.
     fn style_form(&self) -> TrackForm {
-        let field_row = |field: StyleField| Row::new(field.label()).value(self.current_label(field));
-        let reaches = self.renderer == SubRenderer::Text;
-        let mut sec = FormSection::new("")
-            .item(
-                TrackRow::OpenField(StyleField::Size),
-                RowKind::Nav(TrackPage::Picker(StyleField::Size)),
-                (),
-                field_row(StyleField::Size),
-            )
-            .disabled(!reaches)
-            .item(
-                TrackRow::OpenField(StyleField::Position),
-                RowKind::Nav(TrackPage::Picker(StyleField::Position)),
-                (),
-                field_row(StyleField::Position),
-            )
-            .disabled(!reaches)
-            .item(
-                TrackRow::OpenField(StyleField::Color),
-                RowKind::Nav(TrackPage::Picker(StyleField::Color)),
-                (),
-                field_row(StyleField::Color),
-            )
-            .item(
-                TrackRow::OpenField(StyleField::Font),
-                RowKind::Nav(TrackPage::Picker(StyleField::Font)),
-                (),
-                field_row(StyleField::Font),
-            )
-            .disabled(!reaches);
+        // One stepper row per field: LEFT and RIGHT adjust the focused field in place, over the
+        // playing film, and each step commits live (`step_style`), so the viewer sees the caption
+        // change on the picture at once — no page to leave for, no rung list to drill into. OK on
+        // a field still opens its picker page for a named rung in one press, and the Style editor
+        // row below remains the route to Settings' page with its aspect-ratio previews.
+        let mut sec = FormSection::new("");
+        for field in StyleField::ALL {
+            sec = sec
+                .item(
+                    TrackRow::OpenField(field),
+                    RowKind::Stepper,
+                    (),
+                    Row::new(field.label()).value(self.current_label(field)),
+                )
+                .disabled(self.field_locked(field));
+        }
         if let Some(note) = self.renderer.note(self.takes_colour) {
             sec = sec.note(note);
         }
         // The picked face lacks the subtitle's letters: said under the Font row (the section's last)
         // as a wrapped note, not a sub-line the row's value would cut, and not left to look broken.
         // Only a plain-text subtitle reaches the face, and its renderer has no note of its own.
-        if let Some(language) = self.fallback_language(self.font).filter(|_| reaches) {
+        if let Some(language) = self.fallback_language(self.font).filter(|_| self.renderer == SubRenderer::Text) {
             sec = sec.note(plx_os::i18n::msg::widgets_tracks_style_font_fallback_note(language));
         }
         // The page where every setting is set over a still, a value between the rungs included: under
@@ -1621,6 +1657,8 @@ impl TrackMenuState {
             size,
             position,
             font,
+            outline_tone: plx_media::route::subtitle_outline_tone(),
+            outline_width: plx_media::route::subtitle_outline_width(),
             system_face,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -1856,6 +1894,24 @@ impl TrackMenuState {
         meta: metadata::MetadataView<'_>,
         ev: Event<'_, TrackRow>,
     ) -> TrackOk {
+        // The Style page's rows are steppers over the playing film: LEFT and RIGHT on a live
+        // field adjust it in place and commit at once, the panel and page staying open, so the
+        // caption changes on the picture under the viewer's eyes. Only a locked field (or the
+        // Style editor row) leaves LEFT its pop and RIGHT its edge. BACK always pops.
+        if self.tab == 1 && self.menu.top() == Some(TrackPage::Style) {
+            let stepped = match ev {
+                Event::Left => self.focused_field().map(|f| (f, -1)),
+                Event::Right(_) => self.focused_field().map(|f| (f, 1)),
+                Event::Step { key, by } => match self.menu.id_of(key).copied() {
+                    Some(TrackRow::OpenField(f)) if !self.field_locked(f) => Some((f, by.signum())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((field, by)) = stepped.filter(|(_, by)| *by != 0) {
+                return self.step_style(field, by);
+            }
+        }
         let out = match ev {
             Event::Ok(key) if key != TITLE_KEY => return self.ok(key, ps, meta),
             // a focus move asks for no page, so it needs no session
@@ -1946,6 +2002,13 @@ impl TrackMenuState {
             Out::Picked(()) => {}
         }
         match id {
+            // OK on a Style field opens its picker page for a named rung in one press; LEFT and
+            // RIGHT already stepped it in place (`step_style`), which is the primary adjustment.
+            TrackRow::OpenField(field) if !self.field_locked(field) => {
+                let core = &mut self.core;
+                self.menu.open_page(TrackPage::Picker(field), id, &mut |page| page.map(|page| core.build_page(page)));
+                TrackOk::Navigated
+            }
             TrackRow::Choice(field, rung) => self.pick_style(field, rung),
             TrackRow::StyleEditor => TrackOk::OpenStyle,
             // Read LIVE, not from the form: a pick in this same open (`active_sub` written below,
@@ -1960,6 +2023,81 @@ impl TrackMenuState {
             TrackRow::LangChoice(i) => self.pick_search_language(i),
             _ => TrackOk::Inert,
         }
+    }
+
+    /// The Style field the cursor stands on, when it is one this renderer lets the viewer step.
+    fn focused_field(&self) -> Option<StyleField> {
+        match self.menu.form().selected_id().copied() {
+            Some(TrackRow::OpenField(f)) if !self.field_locked(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// **One LEFT/RIGHT step of a Style field, in place over the playing film.** The new value
+    /// is read out on the row at once and committed live (`keep_open`): the loop's optimistic
+    /// write publishes it to the renderer before it persists, so the caption on the picture
+    /// changes with the press and the film never pauses or leaves. A range's end is inert —
+    /// nothing moves, nothing is written. The lists wrap; Color skips the colour rungs the
+    /// active subtitle cannot take, as its picker disables them.
+    fn step_style(&mut self, field: StyleField, by: i32) -> TrackOk {
+        fn cycle(index: usize, len: usize, by: i32) -> usize {
+            (index as i32 + by).rem_euclid(len as i32) as usize
+        }
+        let commit = match field {
+            StyleField::Size => {
+                let size = self.size.stepped(by);
+                if size == self.size {
+                    return TrackOk::Inert;
+                }
+                self.size = size;
+                TrackCommit::SubtitleSize(size)
+            }
+            StyleField::Position => {
+                let position = self.position.stepped(by);
+                if position == self.position {
+                    return TrackOk::Inert;
+                }
+                self.position = position;
+                TrackCommit::SubtitlePosition(position)
+            }
+            StyleField::Color => {
+                let mut i = cycle(self.tone.index() as usize, SubtitleTone::LADDER.len(), by);
+                while !self.takes_colour && SubtitleTone::from_index(i as u8).text_rgb8().is_some() {
+                    i = cycle(i, SubtitleTone::LADDER.len(), by);
+                }
+                let tone = SubtitleTone::from_index(i as u8);
+                if tone == self.tone {
+                    return TrackOk::Inert;
+                }
+                self.tone = tone;
+                TrackCommit::SubtitleTone(tone)
+            }
+            StyleField::Font => {
+                let font = SubtitleFont::from_index(cycle(self.font.index() as usize, SubtitleFont::LADDER.len(), by) as u8);
+                self.font = font;
+                TrackCommit::SubtitleFont(font)
+            }
+            StyleField::Outline => {
+                let tone = SubtitleOutlineTone::from_index(
+                    cycle(self.outline_tone.index() as usize, SubtitleOutlineTone::LADDER.len(), by) as u8,
+                );
+                self.outline_tone = tone;
+                TrackCommit::SubtitleOutlineTone(tone)
+            }
+            StyleField::OutlineWidth => {
+                let width = self.outline_width.stepped(by);
+                if width == self.outline_width {
+                    return TrackOk::Inert;
+                }
+                self.outline_width = width;
+                TrackCommit::SubtitleOutlineWidth(width)
+            }
+        };
+        // the row reads out its new value: refreshed in place, scroll and focus kept
+        if self.menu.top().is_some() {
+            self.step_pages(Event::Refresh { keep: None });
+        }
+        TrackOk::Commit { commit, keep_open: true }
     }
 
     /// A Style picker's pick: the field's new rung, committed live, the panel and page staying so a
@@ -1997,6 +2135,22 @@ impl TrackMenuState {
                 }
                 self.tone = tone;
                 TrackCommit::SubtitleTone(tone)
+            }
+            StyleField::Outline => {
+                let tone = SubtitleOutlineTone::from_index(rung as u8);
+                if tone == self.outline_tone {
+                    return TrackOk::Inert;
+                }
+                self.outline_tone = tone;
+                TrackCommit::SubtitleOutlineTone(tone)
+            }
+            StyleField::OutlineWidth => {
+                let width = SubtitleOutlineWidth::from_halves(rung as u16);
+                if width == self.outline_width {
+                    return TrackOk::Inert;
+                }
+                self.outline_width = width;
+                TrackCommit::SubtitleOutlineWidth(width)
             }
         };
         // the page's checkmark moves: refreshed in place, scroll and focus kept
@@ -2248,9 +2402,10 @@ impl TrackMenuState {
         self.step_pages(Event::Focused(key));
     }
 
-    /// LEFT: pops a page; `false` at a root, where it is the tab switch's ([`Self::on_left`]).
+    /// BACK: pops a page; `false` at a root, where the caller dismisses. (LEFT pops too, except
+    /// on the Style page's stepper rows, where it steps the field down in place.)
     fn pop(&mut self, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>) -> bool {
-        matches!(self.step(ps, meta, Event::Left), TrackOk::Navigated)
+        matches!(self.step(ps, meta, Event::Back), TrackOk::Navigated)
     }
 
     /// LEFT as the screen spends it: a page pops, a root switches to Audio.
@@ -2394,6 +2549,27 @@ pub fn subtitle_tone_label(tone: SubtitleTone) -> &'static str {
         SubtitleTone::DarkGrey => plx_os::i18n::msg::widgets_tracks_tone_dark_grey(),
         SubtitleTone::Charcoal => plx_os::i18n::msg::widgets_tracks_tone_charcoal(),
     }
+}
+
+/// Resolve the typed outline tone at the UI boundary, like [`subtitle_tone_label`]; White,
+/// Yellow and Gray share the text tone's names.
+pub fn subtitle_outline_tone_label(tone: SubtitleOutlineTone) -> &'static str {
+    match tone {
+        SubtitleOutlineTone::Black => plx_os::i18n::msg::widgets_tracks_tone_black(),
+        SubtitleOutlineTone::White => plx_os::i18n::msg::widgets_tracks_tone_white(),
+        SubtitleOutlineTone::Yellow => plx_os::i18n::msg::widgets_tracks_tone_yellow(),
+        SubtitleOutlineTone::Red => plx_os::i18n::msg::widgets_tracks_tone_red(),
+        SubtitleOutlineTone::Green => plx_os::i18n::msg::widgets_tracks_tone_green(),
+        SubtitleOutlineTone::Blue => plx_os::i18n::msg::widgets_tracks_tone_blue(),
+        SubtitleOutlineTone::Grey => plx_os::i18n::msg::widgets_tracks_tone_grey(),
+    }
+}
+
+/// An outline thickness as the style rows read it out: its ASS units, one decimal ("2.0" at
+/// the default, "0" for no outline).
+pub fn subtitle_outline_width_label(width: SubtitleOutlineWidth) -> String {
+    let units = width.units();
+    if units == 0.0 { "0".to_string() } else { format!("{units:.1}") }
 }
 
 /// The localized name of a named caption size, or its percent for a size set on Settings'
@@ -5403,6 +5579,8 @@ mod focus_tests {
             size: SubtitleSize::Medium,
             position: SubtitlePosition::LOW,
             font: SubtitleFont::Inter,
+            outline_tone: SubtitleOutlineTone::Black,
+            outline_width: SubtitleOutlineWidth::DEFAULT,
             system_face: None,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -5881,7 +6059,10 @@ mod style_page_tests {
         menu.on_left(&ps, store.view());
         assert_eq!(menu.page_path(), [TrackPage::Style]);
         assert_eq!(menu.selected_id(), Some(TrackRow::OpenField(StyleField::Position)), "the opener, by id");
+        // LEFT on the Position stepper steps it in place; BACK is the way out
         menu.on_left(&ps, store.view());
+        assert_eq!(menu.page_path(), [TrackPage::Style], "LEFT stepped, it did not pop");
+        assert!(menu.pop(&ps, store.view()));
         assert!(menu.page_path().is_empty());
         assert_eq!(menu.selected_id(), Some(TrackRow::Style));
         assert_eq!(menu.menu.form().table.title(), None, "the root has no title band");
@@ -5969,6 +6150,61 @@ mod style_page_tests {
             assert_eq!(row.label, field.label());
             assert_eq!(row.value, Some(menu.current_label(field)));
         }
+        teardown(&ps);
+    }
+
+    /// **LEFT and RIGHT step every Style field in place, over the playing film**: each press
+    /// commits live with the panel and page staying open and the row reading out its new value;
+    /// nothing pops, nothing leaves for Settings. BACK still pops.
+    #[test]
+    fn left_and_right_step_each_style_field_in_place_and_commit_live() {
+        let _g = plx_base::testlock::serial();
+        let (mut menu, ps, store) = open_text();
+        focus_id(&mut menu, TrackRow::Style);
+        menu.on_ok(store.view());
+        assert_eq!(menu.page_path(), [TrackPage::Style]);
+        let step = |menu: &mut TrackMenuState, ev: Event<'_, TrackRow>| menu.step(&ps, store.view(), ev);
+        for field in StyleField::ALL {
+            focus_id(&mut menu, TrackRow::OpenField(field));
+            let before = menu.current_label(field);
+            let right = step(&mut menu, Event::Right(None));
+            assert!(
+                matches!(right, TrackOk::Commit { keep_open: true, .. }),
+                "{field:?} RIGHT commits live and keeps the panel open: {right:?}"
+            );
+            assert_eq!(menu.page_path(), [TrackPage::Style], "{field:?}: the page stays");
+            assert_eq!(menu.selected_id(), Some(TrackRow::OpenField(field)), "{field:?}: focus stays");
+            assert_ne!(menu.current_label(field), before, "{field:?}: the read-out moved");
+            assert_eq!(
+                row_of(&menu, TrackRow::OpenField(field)).value,
+                Some(menu.current_label(field)),
+                "{field:?}: the row shows the new value at once"
+            );
+            let left = step(&mut menu, Event::Left);
+            assert!(
+                matches!(left, TrackOk::Commit { keep_open: true, .. }),
+                "{field:?} LEFT steps back in place, it does not pop: {left:?}"
+            );
+            assert_eq!(menu.page_path(), [TrackPage::Style], "{field:?}: still on Style");
+            assert_eq!(menu.current_label(field), before, "{field:?}: back where it started");
+        }
+        // the outline commits carry the outline picks themselves
+        focus_id(&mut menu, TrackRow::OpenField(StyleField::Outline));
+        let want = SubtitleOutlineTone::from_index(menu.outline_tone.index() + 1);
+        assert_eq!(
+            step(&mut menu, Event::Right(None)),
+            TrackOk::Commit { commit: TrackCommit::SubtitleOutlineTone(want), keep_open: true }
+        );
+        focus_id(&mut menu, TrackRow::OpenField(StyleField::OutlineWidth));
+        let want = menu.outline_width.stepped(1);
+        assert_eq!(
+            step(&mut menu, Event::Right(None)),
+            TrackOk::Commit { commit: TrackCommit::SubtitleOutlineWidth(want), keep_open: true }
+        );
+        // BACK pops to the root, focus back on the Style row
+        assert_eq!(step(&mut menu, Event::Back), TrackOk::Navigated);
+        assert_eq!(menu.page_path(), Vec::<TrackPage>::new());
+        assert_eq!(menu.selected_id(), Some(TrackRow::Style));
         teardown(&ps);
     }
 

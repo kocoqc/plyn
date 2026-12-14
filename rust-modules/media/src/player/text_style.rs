@@ -8,7 +8,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -505,11 +505,16 @@ pub struct TextStyle {
     /// The viewer's typeface pick as it draws ([`drawn_font`]): the family the header's styles name
     /// ([`FontFace::of`]).
     pub font: SubtitleFont,
+    /// The viewer's outline colour pick: the header's `OutlineColour` ([`outline_colour`]).
+    pub outline_tone: SubtitleOutlineTone,
+    /// The viewer's outline thickness pick: the header's `Outline` width.
+    pub outline_width: SubtitleOutlineWidth,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter }
+        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter,
+            outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT }
     }
 }
 
@@ -526,6 +531,15 @@ pub fn primary_colour(tone: SubtitleTone) -> String {
     format!("&H00{b:02X}{g:02X}{r:02X}")
 }
 
+/// The header's `OutlineColour` value for `tone` (ASS `&HAABBGGRR`): black at 85% opacity at
+/// the default, so today's header is byte for byte what it was; every other rung is opaque,
+/// a colour the viewer asked to see at full strength.
+pub fn outline_colour(tone: SubtitleOutlineTone) -> String {
+    let [r, g, b] = tone.rgb8();
+    let alpha = if tone == SubtitleOutlineTone::Black { 0x26 } else { 0x00 };
+    format!("&H{alpha:02X}{b:02X}{g:02X}{r:02X}")
+}
+
 impl TextStyle {
     /// The picks as the preferences hold them now.
     pub fn current() -> Self {
@@ -534,6 +548,8 @@ impl TextStyle {
             position: crate::route::subtitle_position(),
             tone: header_tone(crate::player::subtitle_tone()),
             font: drawn_font(crate::route::subtitle_font(), system_face_letters()),
+            outline_tone: crate::route::subtitle_outline_tone(),
+            outline_width: crate::route::subtitle_outline_width(),
         }
     }
 
@@ -544,11 +560,11 @@ impl TextStyle {
     /// A number that differs for every distinct set of picks, so a stored copy is stale exactly
     /// when the header it was built for no longer matches.
     pub fn generation(&self) -> u32 {
-        ((self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
-            * SubtitleTone::LADDER.len() as u32
-            + self.tone.index() as u32)
-            * SubtitleFont::LADDER.len() as u32
-            + self.font.index() as u32
+        let mut generation = self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32;
+        generation = generation * SubtitleTone::LADDER.len() as u32 + self.tone.index() as u32;
+        generation = generation * SubtitleFont::LADDER.len() as u32 + self.font.index() as u32;
+        generation = generation * SubtitleOutlineTone::LADDER.len() as u32 + self.outline_tone.index() as u32;
+        generation * (SubtitleOutlineWidth::MAX_HALVES as u32 + 1) + self.outline_width.halves() as u32
     }
 }
 

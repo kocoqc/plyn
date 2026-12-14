@@ -20,7 +20,7 @@
 //! write is in flight, so the receipt always lands on a page that can publish it to its parent.
 use super::*;
 use plx_ui::decision_prompt::{DecisionPrompt, PromptStep};
-use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
+use plx_ui::screen::{At, Dir, EdgeRule, Focusable, GroupSpec, Placed, Step};
 use plx_ui::a11y::{A11y, A11yPath};
 use super::super::family::ALERT_GROUP;
 use plx_ui::decision_alert::AlertAnswers;
@@ -379,9 +379,10 @@ impl Machine<InnerHost> for PickerPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => { self.activate(*key, fx); Handled::Yes }
-            // The HDR overlay stepper has one row and no horizontal neighbour, so the engine
-            // re-delivers Left/Right to the screen at the edge: step the brightness there.
-            // Any other field's Left/Right falls through to the engine, as before.
+            // The HDR overlay stepper has one row and no horizontal neighbour, and its group
+            // claims both horizontal edges for the screen (see `groups`), so the engine
+            // re-delivers Left/Right here at the edge: step the brightness there. Any other
+            // field's Left is the table's Back edge and never reaches this arm.
             ScreenEvent::Input(InputEvent { at, kind: InputKind::Key { key: key @ (Key::Left | Key::Right), edge, at_edge: true, .. }, .. })
                 if self.state.field == PickerKind::HdrOverlay => { self.step_hdr_overlay(*key, *edge, at.ms, fx); Handled::Yes }
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) if self.writing_account() => Handled::Yes,
@@ -393,7 +394,16 @@ impl Machine<InnerHost> for PickerPage {
 impl Focusable<InnerHost> for PickerPage {
     fn groups(&self, cx: &Cx<'_, InnerHost>, out: &mut Vec<GroupSpec>) {
         if !self.alert.groups(out, cx.measure) {
-            Focusable::<InnerHost>::groups(&self.view(), cx, out)
+            let n = out.len();
+            Focusable::<InnerHost>::groups(&self.view(), cx, out);
+            // The HDR stepper steps on Left as well as Right, so it claims the table's LEFT
+            // edge for the screen too; the table's default LEFT is Back, which would leave
+            // the page before a Left press could step the brightness down. BACK still leaves.
+            if self.state.field == PickerKind::HdrOverlay {
+                if let Some(g) = out.get_mut(n) {
+                    g.edge[2] = EdgeRule::Screen;
+                }
+            }
         }
     }
     fn group_of(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<GroupId> {

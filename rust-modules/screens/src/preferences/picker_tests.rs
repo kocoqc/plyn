@@ -475,3 +475,26 @@ fn ok_on_the_hdr_stepper_pops_without_rewriting_a_saved_value() {
     assert_eq!(preference_commands(&emitted), 0, "and writes nothing");
     plx_media::route::restore_hdr_overlay_brightness(previous);
 }
+
+/// **Both horizontal edges of the HDR stepper belong to the screen.** The table view's
+/// default LEFT edge is Back (the crumb is literal), which would leave the page before a
+/// Left press could step the brightness down; the stepper claims it, as RIGHT already is.
+/// An ordinary choice list keeps LEFT as Back.
+#[test]
+fn the_hdr_stepper_claims_both_horizontal_edges() {
+    use plx_ui::screen::EdgeRule;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hdr-edges");
+    let page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &crate::registry::capture_fixture());
+    let mut groups = Vec::new();
+    Focusable::<InnerHost>::groups(&page, &context(0), &mut groups);
+    let table = groups.iter().find(|g| g.id == GroupId(0)).expect("the stepper row's group");
+    assert!(matches!(table.edge[2], EdgeRule::Screen), "LEFT steps down, it does not leave: {:?}", table.edge);
+    assert!(matches!(table.edge[3], EdgeRule::Screen), "RIGHT steps up: {:?}", table.edge);
+
+    let page = PickerPage::new(EntryId(0), PickerKind::Quality, &crate::registry::capture_fixture());
+    let mut groups = Vec::new();
+    Focusable::<InnerHost>::groups(&page, &context(0), &mut groups);
+    let table = groups.iter().find(|g| g.id == GroupId(0)).expect("the choice list's group");
+    assert!(matches!(table.edge[2], EdgeRule::Nav(_)), "a choice list keeps LEFT as Back: {:?}", table.edge);
+}

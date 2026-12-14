@@ -1097,9 +1097,9 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
         }
     }
 
-    /// **Stand on `page`, opened from the row `opener`**, as a press on it would: a test's way onto a page with no row to it
-    /// on the page showing (a live rebuild can leave one standing).
-    #[cfg(any(test, feature = "test-support"))]
+    /// **Stand on `page`, opened from the row `opener`**, as a press on it would: a host's way onto a page whose
+    /// opener row is not a Nav row (the player's Style steppers, whose OK opens the field's picker while
+    /// LEFT/RIGHT step it in place), and a test's way onto a page with no row to it on the page showing.
     pub fn open_page(&mut self, page: P, opener: Id, build: &mut Build<'_, P, Id, A>) -> bool {
         self.push(page, opener, build)
     }

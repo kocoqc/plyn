@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
+    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
@@ -143,13 +143,20 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleOutlineTone = 0);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
     const SEED: u16 = SubtitleSize::Medium.px();
     fn to_bits(self) -> u16 { self.px() }
     fn from_bits(b: u16) -> Self { SubtitleSize::from_px(b) }
+}
+
+/// Packed as its half-units, so any width round-trips; its seed is the default 2.0's.
+impl Packed for SubtitleOutlineWidth {
+    const SEED: u16 = SubtitleOutlineWidth::DEFAULT.halves();
+    fn to_bits(self) -> u16 { self.halves() }
+    fn from_bits(b: u16) -> Self { SubtitleOutlineWidth::from_halves(b) }
 }
 
 /// Packed by its place on the px ladder; its seed is Low's place, not a literal.
@@ -305,6 +312,14 @@ live_cell!(
     pub(super) SUBTITLE_FONT: SubtitleFont, "subtitle font preference"
 );
 live_cell!(
+    /// The colour of the outline around client-rendered subtitle text.
+    pub(super) SUBTITLE_OUTLINE_TONE: SubtitleOutlineTone, "subtitle outline colour preference"
+);
+live_cell!(
+    /// The thickness of the subtitle outline, in half-units of the header's ASS width.
+    pub(super) SUBTITLE_OUTLINE_WIDTH: SubtitleOutlineWidth, "subtitle outline width preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's vertical placement. Only the plain-text caption draw
     /// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement.
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
@@ -397,6 +412,8 @@ live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
+live_setting!(SubtitleOutlineTonePref, SUBTITLE_OUTLINE_TONE, "subtitle outline colour");
+live_setting!(SubtitleOutlineWidthPref, SUBTITLE_OUTLINE_WIDTH, "subtitle outline width");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -463,6 +480,8 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleSizePref>(),
     LiveRow::of::<SubtitlePositionPref>(),
     LiveRow::of::<SubtitleFontPref>(),
+    LiveRow::of::<SubtitleOutlineTonePref>(),
+    LiveRow::of::<SubtitleOutlineWidthPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -919,6 +938,8 @@ choices! {
     SubtitleSize => SubtitleSizePref,
     SubtitlePosition => SubtitlePositionPref,
     SubtitleFont => SubtitleFontPref,
+    SubtitleOutlineTone => SubtitleOutlineTonePref,
+    SubtitleOutlineWidth => SubtitleOutlineWidthPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1095,6 +1116,20 @@ pub fn restore_subtitle_font(font: SubtitleFont) { restore_live::<SubtitleFontPr
 /// [`select_subtitle_size`] for the caption face.
 pub fn select_subtitle_font(font: SubtitleFont, reply: Option<Sender<bool>>) {
     choose::<SubtitleFontPref>(font, How::Optimistic(reply));
+}
+
+pub fn subtitle_outline_tone() -> SubtitleOutlineTone { SubtitleOutlineTonePref::live() }
+pub fn restore_subtitle_outline_tone(tone: SubtitleOutlineTone) { restore_live::<SubtitleOutlineTonePref>(tone) }
+/// [`select_subtitle_size`] for the caption outline's colour.
+pub fn select_subtitle_outline_tone(tone: SubtitleOutlineTone, reply: Option<Sender<bool>>) {
+    choose::<SubtitleOutlineTonePref>(tone, How::Optimistic(reply));
+}
+
+pub fn subtitle_outline_width() -> SubtitleOutlineWidth { SubtitleOutlineWidthPref::live() }
+pub fn restore_subtitle_outline_width(width: SubtitleOutlineWidth) { restore_live::<SubtitleOutlineWidthPref>(width) }
+/// [`select_subtitle_size`] for the caption outline's thickness.
+pub fn select_subtitle_outline_width(width: SubtitleOutlineWidth, reply: Option<Sender<bool>>) {
+    choose::<SubtitleOutlineWidthPref>(width, How::Optimistic(reply));
 }
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }

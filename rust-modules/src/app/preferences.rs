@@ -6,7 +6,7 @@ pub(crate) use marker_access::MarkerAccessRunner;
 use plx_media::route::{choose, Choice, How};
 use plx_plex::plex::account::{PreferenceError, PreferenceRequest};
 use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref,
-    SkipIntervalPref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref};
+    SkipIntervalPref, SubtitleFontPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HudEndTimePref, UnderPostersPref};
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
 
@@ -49,6 +49,8 @@ fn choose_setting(choice: Choice, reply: Sender<bool>) {
         Choice::SubtitlePosition(v) => choose::<SubtitlePositionPref>(v, How::settings::<SubtitlePositionPref>(reply)),
         Choice::SubtitleFont(v) => choose::<SubtitleFontPref>(v, How::settings::<SubtitleFontPref>(reply)),
         Choice::SubtitleTone(v) => choose::<SubtitleTonePref>(v, How::settings::<SubtitleTonePref>(reply)),
+        Choice::SubtitleOutlineTone(v) => choose::<SubtitleOutlineTonePref>(v, How::settings::<SubtitleOutlineTonePref>(reply)),
+        Choice::SubtitleOutlineWidth(v) => choose::<SubtitleOutlineWidthPref>(v, How::settings::<SubtitleOutlineWidthPref>(reply)),
         Choice::HdrOverlayBrightness(v) => choose::<HdrOverlayBrightnessPref>(v, How::settings::<HdrOverlayBrightnessPref>(reply)),
     }
 }

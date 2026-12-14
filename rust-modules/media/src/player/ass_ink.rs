@@ -12,8 +12,11 @@
 //! `&H00ffffff&`, `0x00FFFFFF`, or the SSA decimal `16777215`; a `$00FFFFFF` is not one, libass reads
 //! it as 0) to the pick. The fields are found by the file's own `Format:` line, in whatever order it
 //! lists them, and a header this module cannot read is returned as the file's bytes. A style with any other primary colour, every inline `\c` / `\1c`
-//! override (an explicit white one included), the outline and shadow colours and everything else in
-//! the header are left byte for byte. `SecondaryColour` is karaoke's pre-highlight colour: it follows
+//! override (an explicit white one included) and everything else in the header are left byte for
+//! byte. The outline colour and thickness picks reach the same white-primary styles, but only
+//! off their defaults (black, 2.0), so an untouched pick leaves an authored header exactly as
+//! written; when either is written the style's shadow is zeroed with it, so the edge the viewer
+//! set is even rather than the author's one-sided shadow over it. `SecondaryColour` is karaoke's pre-highlight colour: it follows
 //! only when it is pure white too, so a style whose sweep runs between two different colours keeps
 //! the colour it sweeps from, and one whose two are both white (the sweep invisible) stays one ink.
 //!
@@ -26,13 +29,38 @@
 //! uses (`ass::restyles`). Greys are a draw-time tint and never reach this module
 //! ([`text_style::header_tone`] normalizes them to white, which changes nothing here).
 
-use super::text_style::primary_colour;
-use plx_plex::plex::session::SubtitleTone;
+use super::text_style::{outline_colour, primary_colour, TextStyle};
+use plx_plex::plex::session::{SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
 
-/// One style line's colour fields, as byte ranges of the header.
+/// The picks an authored header can take: the text colour and the outline's colour and
+/// thickness, as [`TextStyle`] holds them. Kept apart from the whole style so a size or
+/// position step does not rescan a header it cannot change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picks {
+    pub tone: SubtitleTone,
+    pub outline_tone: SubtitleOutlineTone,
+    pub outline_width: SubtitleOutlineWidth,
+}
+
+impl From<TextStyle> for Picks {
+    fn from(style: TextStyle) -> Self {
+        Self { tone: style.tone, outline_tone: style.outline_tone, outline_width: style.outline_width }
+    }
+}
+
+impl Default for Picks {
+    fn default() -> Self {
+        Self { tone: SubtitleTone::White, outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT }
+    }
+}
+
+/// One style line's colour and outline fields, as byte ranges of the header.
 struct StyleColours {
     primary: (usize, usize),
     secondary: Option<(usize, usize)>,
+    outline_colour: Option<(usize, usize)>,
+    outline: Option<(usize, usize)>,
+    shadow: Option<(usize, usize)>,
 }
 
 /// Is the colour field `field` pure opaque white, read the way libass reads it (`parse_int_header` and
@@ -68,23 +96,39 @@ fn is_white(field: &[u8]) -> bool {
     any && value == 0x00FF_FFFF
 }
 
-/// The columns a `Format:` line names: (PrimaryColour, SecondaryColour, field count).
-fn columns(line: &[u8]) -> Option<(usize, Option<usize>, usize)> {
+/// The columns a `Format:` line names, by index, and the field count.
+struct Columns {
+    primary: usize,
+    secondary: Option<usize>,
+    outline_colour: Option<usize>,
+    outline: Option<usize>,
+    shadow: Option<usize>,
+    count: usize,
+}
+
+fn columns(line: &[u8]) -> Option<Columns> {
     let names: Vec<&[u8]> = line.split(|&b| b == b',').map(|n| n.trim_ascii()).collect();
     let at = |want: &str| names.iter().position(|n| n.eq_ignore_ascii_case(want.as_bytes()));
-    Some((at("PrimaryColour")?, at("SecondaryColour"), names.len()))
+    Some(Columns {
+        primary: at("PrimaryColour")?,
+        secondary: at("SecondaryColour"),
+        outline_colour: at("OutlineColour"),
+        outline: at("Outline"),
+        shadow: at("Shadow"),
+        count: names.len(),
+    })
 }
 
 /// The colour fields of a `Style:` line starting at `base` (the first byte after the colon):
 /// the `count` comma-separated fields, the last one running to the end of the line.
-fn style_colours(line: &[u8], base: usize, primary: usize, secondary: Option<usize>, count: usize) -> Option<StyleColours> {
+fn style_colours(line: &[u8], base: usize, cols: &Columns) -> Option<StyleColours> {
     let mut starts = vec![0usize];
     for (i, &b) in line.iter().enumerate() {
-        if b == b',' && starts.len() < count {
+        if b == b',' && starts.len() < cols.count {
             starts.push(i + 1);
         }
     }
-    if starts.len() < count {
+    if starts.len() < cols.count {
         return None;
     }
     let span = |field: usize| {
@@ -92,13 +136,19 @@ fn style_colours(line: &[u8], base: usize, primary: usize, secondary: Option<usi
         let to = starts.get(field + 1).map_or(line.len(), |next| next - 1);
         (base + from, base + to)
     };
-    Some(StyleColours { primary: span(primary), secondary: secondary.map(span) })
+    Some(StyleColours {
+        primary: span(cols.primary),
+        secondary: cols.secondary.map(span),
+        outline_colour: cols.outline_colour.map(span),
+        outline: cols.outline.map(span),
+        shadow: cols.shadow.map(span),
+    })
 }
 
 /// Walk the style sections of `header` and call `each` with every style's colour fields.
 fn for_each_style(header: &[u8], mut each: impl FnMut(&[u8], StyleColours)) {
     let mut in_styles = false;
-    let mut cols: Option<(usize, Option<usize>, usize)> = None;
+    let mut cols: Option<Columns> = None;
     let mut at = 0;
     while at < header.len() {
         let end = header[at..].iter().position(|&b| b == b'\n').map_or(header.len(), |n| at + n + 1);
@@ -112,9 +162,9 @@ fn for_each_style(header: &[u8], mut each: impl FnMut(&[u8], StyleColours)) {
         } else if in_styles {
             if let Some(rest) = strip_key(text, b"Format:") {
                 cols = columns(rest);
-            } else if let (Some(rest), Some((p, s, n))) = (strip_key(text, b"Style:"), cols) {
+            } else if let (Some(rest), Some(cols)) = (strip_key(text, b"Style:"), &cols) {
                 let base = at + skipped + (text.len() - rest.len());
-                if let Some(colours) = style_colours(rest, base, p, s, n) {
+                if let Some(colours) = style_colours(rest, base, cols) {
                     each(header, colours);
                 }
             }
@@ -136,41 +186,64 @@ pub fn takes_colour(header: &[u8]) -> bool {
     found
 }
 
-/// `header` with every white-primary style's colour set to `tone`'s, or `None` when nothing changes
-/// (the pick is white or a grey, or no style is white-primary): the caller keeps the file's own bytes.
-pub fn recolour(header: &[u8], tone: SubtitleTone) -> Option<Vec<u8>> {
-    tone.text_rgb8()?;
-    let ink = primary_colour(tone);
-    let mut edits: Vec<(usize, usize)> = Vec::new();
+/// `header` with every white-primary style's colours set to the picks, or `None` when nothing
+/// changes (every pick is at its default or a grey, or no style is white-primary): the caller
+/// keeps the file's own bytes. The text colour follows [`SubtitleTone::text_rgb8`] as before.
+/// The outline colour and thickness are written only off their defaults, so an untouched pick
+/// leaves an authored header byte for byte; when either is written the style's shadow is zeroed
+/// with it, because a viewer setting the outline asks for an even edge, not the author's
+/// one-sided shadow over it.
+pub fn recolour(header: &[u8], picks: Picks) -> Option<Vec<u8>> {
+    let ink = picks.tone.text_rgb8().map(|_| primary_colour(picks.tone));
+    let outline_ink = (picks.outline_tone != SubtitleOutlineTone::Black).then(|| outline_colour(picks.outline_tone));
+    let outline_width = (picks.outline_width != SubtitleOutlineWidth::DEFAULT).then(|| {
+        let units = picks.outline_width.units();
+        if units.fract() == 0.0 { format!("{}", units as u32) } else { format!("{units}") }
+    });
+    if ink.is_none() && outline_ink.is_none() && outline_width.is_none() {
+        return None;
+    }
+    let mut edits: Vec<((usize, usize), String)> = Vec::new();
     for_each_style(header, |h, s| {
         if !is_white(&h[s.primary.0..s.primary.1]) {
             return;
         }
-        edits.push(s.primary);
-        if let Some(secondary) = s.secondary.filter(|r| is_white(&h[r.0..r.1])) {
-            edits.push(secondary);
+        if let Some(ink) = &ink {
+            edits.push((s.primary, ink.clone()));
+            if let Some(secondary) = s.secondary.filter(|r| is_white(&h[r.0..r.1])) {
+                edits.push((secondary, ink.clone()));
+            }
+        }
+        if let (Some(outline_ink), Some(span)) = (&outline_ink, s.outline_colour) {
+            edits.push((span, outline_ink.clone()));
+        }
+        if let (Some(outline_width), Some(span)) = (&outline_width, s.outline) {
+            edits.push((span, outline_width.clone()));
+        }
+        if (outline_ink.is_some() || outline_width.is_some()) && s.shadow.is_some() {
+            edits.push((s.shadow.unwrap(), "0".to_string()));
         }
     });
     if edits.is_empty() {
         return None;
     }
-    // libass honours any `Format:` column order, so the primary field may follow the secondary one:
+    // libass honours any `Format:` column order, so a field may follow one it precedes here:
     // splice in offset order, and a field that would start before the previous edit ended (overlapping
     // columns a malformed header could produce) is left as the file wrote it, never sliced backwards
-    edits.sort_unstable();
+    edits.sort_by_key(|(span, _)| *span);
     let mut out = Vec::with_capacity(header.len() + edits.len() * 4);
     let mut at = 0;
-    for (from, to) in edits {
+    for ((from, to), value) in edits {
         if from < at || to < from || to > header.len() {
             continue;
         }
         out.extend_from_slice(&header[at..from]);
-        // keep the field's own padding, replace the colour it spelled
+        // keep the field's own padding, replace the value it spelled
         let field = &header[from..to];
         let lead = field.len() - field.trim_ascii_start().len();
         let trail = field.len() - field.trim_ascii_end().len();
         out.extend_from_slice(&field[..lead]);
-        out.extend_from_slice(ink.as_bytes());
+        out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(&field[field.len() - trail..]);
         at = to;
     }
@@ -183,6 +256,10 @@ mod tests {
     use super::*;
 
     const YELLOW: &str = "&H001AE6FF";
+
+    fn picks(tone: SubtitleTone) -> Picks {
+        Picks { tone, ..Picks::default() }
+    }
 
     fn script(styles: &[&str]) -> Vec<u8> {
         let mut s = String::from("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
@@ -223,7 +300,7 @@ mod tests {
             &style("Sign", "&H00FFFFFF", "&H00FFFFFF"),
             &style("Faded", "&H80FFFFFF", "&H00FFFFFF"),
         ]);
-        let out = text(&recolour(&header, SubtitleTone::Yellow).expect("two styles are white"));
+        let out = text(&recolour(&header, picks(SubtitleTone::Yellow)).expect("two styles are white"));
         let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("Style:")).collect();
         assert!(lines[0].starts_with(&format!("Style: Default,Arial,48,{YELLOW},&H000000FF,")), "{}", lines[0]);
         assert!(lines[1].starts_with("Style: Blue,Arial,48,&H00FF0000,&H00FFFFFF,"), "a blue primary stays blue, and its white secondary stays: {}", lines[1]);
@@ -240,25 +317,25 @@ mod tests {
     fn nothing_changes_for_white_a_grey_or_a_track_with_no_white_style() {
         let white = script(&[&style("Default", "&H00FFFFFF", "&H00FFFFFF")]);
         for tone in [SubtitleTone::White, SubtitleTone::Silver, SubtitleTone::Grey, SubtitleTone::Charcoal] {
-            assert_eq!(recolour(&white, tone), None, "{tone:?} is a draw-time tint, not a header colour");
+            assert_eq!(recolour(&white, picks(tone)), None, "{tone:?} is a draw-time tint, not a header colour");
         }
         let coloured = script(&[&style("Default", "&H0000FFFF", "&H00FFFFFF")]);
-        assert_eq!(recolour(&coloured, SubtitleTone::Yellow), None, "no white primary, nothing for the pick to take");
+        assert_eq!(recolour(&coloured, picks(SubtitleTone::Yellow)), None, "no white primary, nothing for the pick to take");
         assert!(takes_colour(&white) && !takes_colour(&coloured));
     }
 
     #[test]
     fn the_rewrite_is_idempotent_and_the_file_is_never_what_is_rewritten_twice() {
         let header = script(&[&style("Default", "&H00FFFFFF", "&H00FFFFFF"), &style("Alt", "&H00FFFFFF", "&H0000FF00")]);
-        let once = recolour(&header, SubtitleTone::Yellow).unwrap();
-        assert_eq!(recolour(&once, SubtitleTone::Yellow), None, "yellow is not white: a second pass finds nothing");
+        let once = recolour(&header, picks(SubtitleTone::Yellow)).unwrap();
+        assert_eq!(recolour(&once, picks(SubtitleTone::Yellow)), None, "yellow is not white: a second pass finds nothing");
         assert!(!takes_colour(&once), "the pick has been taken");
     }
 
     #[test]
     fn ssa_v4_styles_decimal_colours_crlf_and_padding_are_read_and_kept() {
         let ssa = "[Script Info]\r\nScriptType: v4.00\r\n\r\n[V4 Styles]\r\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold\r\nStyle: Default, Arial, 20, 16777215, 255, 0, 0, 0\r\nStyle: Red,Arial,20,255,255,0,0,0\r\n\r\n[Events]\r\nDialogue: Marked=0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\r\n";
-        let out = text(&recolour(ssa.as_bytes(), SubtitleTone::Yellow).unwrap());
+        let out = text(&recolour(ssa.as_bytes(), picks(SubtitleTone::Yellow)).unwrap());
         assert!(out.contains("Style: Default, Arial, 20, &H001AE6FF, 255, 0, 0, 0\r\n"), "{out:?}");
         assert!(out.contains("Style: Red,Arial,20,255,255,0,0,0\r\n"));
         assert_eq!(out.replace("&H001AE6FF", "16777215"), ssa);
@@ -279,14 +356,14 @@ mod tests {
         };
         let line = |name: &str, secondary: &str, primary: &str| format!("Style: {name},Arial,48,{secondary},{primary},&H00000000,&H80000000");
         // both white (the case that used to panic), only the primary white, only the secondary white
-        let out = text(&recolour(&swapped(&[&line("A", "&H00FFFFFF", "&H00FFFFFF")]), SubtitleTone::Yellow).expect("both are white"));
+        let out = text(&recolour(&swapped(&[&line("A", "&H00FFFFFF", "&H00FFFFFF")]), picks(SubtitleTone::Yellow)).expect("both are white"));
         assert!(out.contains(&format!("Style: A,Arial,48,{YELLOW},{YELLOW},&H00000000,")), "{out}");
-        let out = text(&recolour(&swapped(&[&line("B", "&H000000FF", "&H00FFFFFF")]), SubtitleTone::Yellow).expect("the primary is white"));
+        let out = text(&recolour(&swapped(&[&line("B", "&H000000FF", "&H00FFFFFF")]), picks(SubtitleTone::Yellow)).expect("the primary is white"));
         assert!(out.contains(&format!("Style: B,Arial,48,&H000000FF,{YELLOW},")), "{out}");
-        assert_eq!(recolour(&swapped(&[&line("C", "&H00FFFFFF", "&H0000FFFF")]), SubtitleTone::Yellow), None, "a coloured primary: the pick takes nothing");
+        assert_eq!(recolour(&swapped(&[&line("C", "&H00FFFFFF", "&H0000FFFF")]), picks(SubtitleTone::Yellow)), None, "a coloured primary: the pick takes nothing");
         // several styles, mixed
         let many = swapped(&[&line("A", "&H00FFFFFF", "&H00FFFFFF"), &line("B", "&H000000FF", "&H00FFFFFF"), &line("C", "&H00FFFFFF", "&H0000FFFF")]);
-        let out = text(&recolour(&many, SubtitleTone::Yellow).unwrap());
+        let out = text(&recolour(&many, picks(SubtitleTone::Yellow)).unwrap());
         assert_eq!(out.matches(YELLOW).count(), 3, "{out}");
         assert!(out.contains("Style: C,Arial,48,&H00FFFFFF,&H0000FFFF,"), "{out}");
     }
@@ -310,17 +387,17 @@ mod tests {
         ];
         for case in cases {
             let _ = takes_colour(case);
-            let _ = recolour(case, SubtitleTone::Yellow);
+            let _ = recolour(case, picks(SubtitleTone::Yellow));
         }
         // a duplicate Format line: the later one decides the columns, as in libass
         let dup = b"[V4+ Styles]\nFormat: Name, PrimaryColour\nFormat: Name, SecondaryColour, PrimaryColour\nStyle: A,&H00FFFFFF,&H00FFFFFF\n";
-        assert!(recolour(dup, SubtitleTone::Yellow).is_some());
+        assert!(recolour(dup, picks(SubtitleTone::Yellow)).is_some());
         // no colour column at all: nothing to take
         let none = b"[V4+ Styles]\nFormat: Name, Fontname\nStyle: A,Arial\n";
-        assert_eq!(recolour(none, SubtitleTone::Yellow), None);
+        assert_eq!(recolour(none, picks(SubtitleTone::Yellow)), None);
         // every prefix of a good header, and a deterministic scramble of its bytes
         for end in 0..=good.len() {
-            let _ = recolour(&good[..end], SubtitleTone::Yellow);
+            let _ = recolour(&good[..end], picks(SubtitleTone::Yellow));
             let _ = takes_colour(&good[..end]);
         }
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
@@ -338,7 +415,7 @@ mod tests {
                     _ => (seed >> 8) as u8,
                 };
             }
-            let _ = recolour(&bytes, SubtitleTone::Yellow);
+            let _ = recolour(&bytes, picks(SubtitleTone::Yellow));
             let _ = takes_colour(&bytes);
         }
     }
@@ -348,7 +425,33 @@ mod tests {
         // a Format/Style look-alike in the events, and a header with no styles section at all
         let events = "[Script Info]\n\n[Events]\nFormat: Name, PrimaryColour\nStyle: Default,&H00FFFFFF\n";
         assert!(!takes_colour(events.as_bytes()));
-        assert_eq!(recolour(b"", SubtitleTone::Yellow), None);
-        assert_eq!(recolour(b"[V4+ Styles]\nStyle: Default,Arial\n", SubtitleTone::Yellow), None, "a style line before any Format line has no columns");
+        assert_eq!(recolour(b"", picks(SubtitleTone::Yellow)), None);
+        assert_eq!(recolour(b"[V4+ Styles]\nStyle: Default,Arial\n", picks(SubtitleTone::Yellow)), None, "a style line before any Format line has no columns");
+    }
+
+    #[test]
+    fn an_outline_pick_reaches_white_primary_styles_and_zeroes_their_shadow() {
+        let header = script(&[
+            &style("Default", "&H00FFFFFF", "&H000000FF"),
+            &style("Blue", "&H00FF0000", "&H00FFFFFF"),
+        ]);
+        // defaults change nothing, even with a grey text tone
+        assert_eq!(recolour(&header, Picks::default()), None);
+        let red_thin = Picks {
+            tone: SubtitleTone::White,
+            outline_tone: SubtitleOutlineTone::Red,
+            outline_width: SubtitleOutlineWidth::from_halves(1),
+        };
+        let out = text(&recolour(&header, red_thin).expect("the white style takes the outline"));
+        let lines: Vec<&str> = out.lines().filter(|l| l.starts_with("Style:")).collect();
+        // OutlineColour red opaque, Outline 0.5, Shadow 0 (was 1); primary stays white
+        assert!(lines[0].contains("&H00FFFFFF,&H000000FF,&H001A1AE6,&H80000000,0,0,0,0,100,100,0,0,1,0.5,0,2,10,10,10,1"), "{}", lines[0]);
+        assert!(lines[1].contains("&H00FF0000,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,10,1"), "a coloured primary keeps its outline and shadow: {}", lines[1]);
+        // width alone (colour at default) also reaches the style and zeroes the shadow
+        let thick = Picks { outline_width: SubtitleOutlineWidth::from_halves(8), ..Picks::default() };
+        let out = text(&recolour(&header, thick).expect("the white style takes the width"));
+        let line = out.lines().find(|l| l.starts_with("Style: Default")).unwrap();
+        assert!(line.contains(",1,4,0,2,10,10,10,1"), "{line}");
+        assert!(line.contains("&H00000000"), "the outline colour is the file's own: {line}");
     }
 }

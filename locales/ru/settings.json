@@ -425,5 +425,7 @@
   "settings.subtitle_style.font.inter": "Inter (по умолчанию)",
   "settings.subtitle_style.font.lg_display": "LG Display (шрифт телевизора)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (телевизора)",
-  "settings.subtitle_style.font.arimo": "Arimo (в стиле Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (в стиле Arial)",
+  "settings.subtitle_style.font.be_vietnam_pro": "Be Vietnam Pro",
+  "settings.subtitle_style.font.roboto": "Roboto"
 }

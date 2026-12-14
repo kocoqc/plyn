@@ -1907,12 +1907,12 @@ impl TrackMenuState {
         out
     }
 
-    /// **The Style page stands in the top-left corner** (user decision 2026-12-15): stated to
+    /// **The Style page stands in the top-right corner** (user decision 2026-12-15): stated to
     /// the menu for whichever page is showing, so pushing Style (or its picker) moves the card
     /// clear of the caption and popping back returns it beside its anchor.
     fn sync_corner(&mut self) {
-        let top_left = self.style_page_up();
-        self.menu.set_top_left(top_left);
+        let top_right = self.style_page_up();
+        self.menu.set_top_right(top_right);
     }
 
     fn step_inner(
@@ -7850,11 +7850,12 @@ mod classic_placement_tests {
         plx_plex::plex::reset_servers_for_test();
     }
 
-    /// **The Style panel stands in the top-left corner** (user decision 2026-12-15): while
-    /// subtitles are adjusted over the playing film the card sits at the safe frame's top-left,
-    /// never over the bottom-centre caption being judged; the root keeps its anchored place.
+    /// **The Style panel stands in the top-right corner** (user decision 2026-12-15, corrected
+    /// from top-left the same night): while subtitles are adjusted over the playing film the card
+    /// sits at the safe frame's top-right, never over the bottom-centre caption being judged; the
+    /// root keeps its anchored place.
     #[test]
-    fn the_style_panel_stands_in_the_top_left_corner() {
+    fn the_style_panel_stands_in_the_top_right_corner() {
         let _g = plx_base::testlock::serial();
         let (mut menu, store) = menu_at(crate::player_hud::classic::ctrl_row_hit_rect(), 1);
         let root = menu.menu.panel_rect(&ShippedMeasure);
@@ -7864,7 +7865,11 @@ mod classic_placement_tests {
         assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated);
         assert!(menu.style_page_up());
         let r = menu.menu.panel_rect(&ShippedMeasure);
-        assert_eq!((r.x, r.y), (plx_ui::consts::SAFE.x, plx_ui::consts::SAFE.y), "top-left of the safe frame");
+        assert_eq!(
+            (r.x + r.w, r.y),
+            (plx_ui::consts::SAFE.x + plx_ui::consts::SAFE.w, plx_ui::consts::SAFE.y),
+            "top-right of the safe frame"
+        );
         assert!(r.y + r.h < plx_ui::consts::SCR_H * 2.0 / 3.0, "panel bottom {} reaches the caption third", r.y + r.h);
         plx_plex::plex::reset_servers_for_test();
     }

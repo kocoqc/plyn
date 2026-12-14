@@ -1626,8 +1626,8 @@ pub fn versions_mark(
 }
 
 /// Person-glyph box as a fraction of a headshot tile — the [`Art::Person`] fallback's one ratio.
-/// Deliberately TIGHTER than [`DISC_ICON_RATIO`] (0.54, the ratio every disc *control* glyph uses,
-/// and what the profile chip's own fallback works out to): a headshot tile is 190px, and 0.54 of it
+/// Deliberately TIGHTER than [`DISC_ICON_RATIO`] (0.58, the ratio every disc *control* glyph uses,
+/// and what the profile chip's own fallback works out to): a headshot tile is 190px, and 0.58 of it
 /// is past `icons::tex_for`'s 96px rasterization clamp — the mask would be upscaled and soft. At
 /// 0.44 the box lands at 84-88px across the whole focus pop, inside the clamp and crisp.
 const PERSON_GLYPH_RATIO: f32 = 0.44;
@@ -1848,7 +1848,10 @@ impl<const N: usize> Default for CtlPop<N> {
 
 /// Icon box as a fraction of a round control's diameter — the ONE ratio every disc glyph uses
 /// (transport CC/Audio buttons, CircleButton vector icons, the Continue-Watching play badge).
-pub const DISC_ICON_RATIO: f32 = 0.54;
+/// 0.58, raised from 0.54 (user report 2026-12-15: the player discs' icons did not read sharp
+/// on a 65" 4K panel): the canvas is 1080p compositor-upscaled 2×, so glyph ink is the only
+/// sharpness lever left — a 64px disc now carries a 37px glyph instead of 35px.
+pub const DISC_ICON_RATIO: f32 = 0.58;
 
 /// A media card shared by the episode picker and the chapters strip so they resolve + animate
 /// identically: the thumbnail (at `res`, or a dark placeholder), a focus scale-pop about the centre +

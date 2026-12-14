@@ -421,13 +421,16 @@ thread_local! {
     static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
 }
 
-// Antialias the way text does — rasterise the vector at the *exact* draw size and keep nanosvg's own
-// coverage-AA edge (SS = 1: no supersample). The old path rasterised SS× larger and let GL minify it
-// down, but GL_LINEAR only samples 2×2 texels for an SS×SS footprint, so it under-filtered and
-// re-aliased the edge (and GLES2 can't mipmap these NPOT masks). Drawing 1:1 keeps the edge crisp.
-// `downsample_alpha` then just normalises rgb → white so straight-alpha edges never fringe dark.
-// (Bump SS to supersample + box-downsample here if a size ever looks jaggy.)
-const SS: i32 = 1;
+// Antialias by supersampling: rasterise the vector at SS× the draw size and box-downsample the
+// alpha (`downsample_alpha`) to the exact draw size, so each texel carries true area coverage.
+// SS = 1 kept nanosvg's own scanline AA, and on the 65" 4K panel — where the whole 1080p canvas
+// is compositor-upscaled 2× — the player discs' thin strokes (a 2.8-unit stroke in a ~37px glyph
+// box) read soft and grey-fringed (user report 2026-12-15). The old SS× path let GL minify the
+// big mask down, but GL_LINEAR only samples 2×2 texels for an SS×SS footprint, so it
+// under-filtered and re-aliased the edge (and GLES2 can't mipmap these NPOT masks); the box
+// downsample here is the filter GL cannot do, and the texture still draws 1:1. It also
+// normalises rgb → white so straight-alpha edges never fringe dark.
+const SS: i32 = 2;
 
 /// The largest square any icon is ever rasterized at — the page read-out's 112px glyph
 /// (`ui::widgets::StatusOverlay::GLYPH_SIZE`), the largest consumer today. `icon_raster_px`

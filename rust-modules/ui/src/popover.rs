@@ -263,7 +263,8 @@ impl Placement {
 }
 
 /// **A panel that no control opened, in the safe frame's top-right corner** (Live TV's number entry,
-/// SPEC-5: right 96, top 54): [`anchor_panel`] over a zero-size anchor at the corner, so the panel's
+/// SPEC-5: right 96, top 54; and the player's subtitle Style page, which must never cover the
+/// caption being adjusted): [`anchor_panel`] over a zero-size anchor at the corner, so the panel's
 /// right edge is the frame's and its top is the frame's. `size` is the panel's own `(w, h)`; the side
 /// is `Below`, so [`Popover::rise_offset`] settles it down into place.
 pub fn corner_panel(w: f32, h: f32) -> Anchored {
@@ -271,13 +272,6 @@ pub fn corner_panel(w: f32, h: f32) -> Anchored {
     anchor_panel(Rect::new(keep.x + keep.w, keep.y, 0.0, 0.0), (w, h), h, Placement::CORNER)
 }
 
-/// [`corner_panel`]'s mirror: **the safe frame's top-left corner** — the panel's left edge is
-/// the frame's and its top is the frame's, height cut to the frame. For a card that must never
-/// cover the bottom of the picture (the player's subtitle Style page over the playing film).
-pub fn corner_panel_left(w: f32, h: f32) -> Anchored {
-    let keep = Placement::CORNER.keep;
-    Anchored { rect: Rect::new(keep.x, keep.y, w, h.min(keep.h)), side: Side::Below }
-}
 
 /// [`anchor_panel`]'s answer: the panel's rect and the side of the anchor it took (which is where
 /// its rise comes from, [`Popover::rise_offset`]).

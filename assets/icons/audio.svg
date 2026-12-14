@@ -2,8 +2,10 @@
      Detail's Audio & Subtitles control). Replaces the old broadcast-arcs mark, which read as
      wifi/cast (user report 2026-12-15); Stremio's player bar uses this same plain speaker.
 
-     Geometry: the speaker body is a stroked outline at the sibling Cc glyph's 2.4 stroke with
+     Geometry: the speaker body is a stroked outline at the sibling Cc glyph's 2.8 stroke with
      round joins — a 3.2-wide neck at x 3.5..6.7, flaring to the cone mouth at x 12, y 5..19 —
      and two wave arcs opening right from x 15.3 (r 4) and x 18.2 (r 7.4), so the ink spans
-     roughly x 3.5..20.6, y 5..19: the same optical box as Cc beside it. -->
-<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5h3.2L12 5v14l-5.3-4.5H3.5z"/><path d="M15.3 9.2a4 4 0 0 1 0 5.6"/><path d="M18.2 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>
+     roughly x 3.5..20.6, y 5..19: the same optical box as Cc beside it. Stroke 2.8 (raised from 2.4 with Cc, 2026-12-15:
+     at the player disc's ~37px glyph box on a 1080p canvas upscaled to a 4K panel, 2.4 read
+     soft; 2.8 lands ~4.3px of ink). -->
+<svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5h3.2L12 5v14l-5.3-4.5H3.5z"/><path d="M15.3 9.2a4 4 0 0 1 0 5.6"/><path d="M18.2 6.8a7.4 7.4 0 0 1 0 10.4"/></svg>

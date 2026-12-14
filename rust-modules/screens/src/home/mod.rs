@@ -429,13 +429,13 @@ impl Backdrop {
     /// makes the layers a function of the state the draw reads, whatever event changed it.
     fn bind(
         &mut self,
-        hero: Option<HeroRef<'_>>,
-        outgoing: Option<HeroRef<'_>>,
+        hero: Option<&PmsMovie>,
+        outgoing: Option<&PmsMovie>,
         selected: Option<&(plx_plex::plex::ServerId, String)>,
         snap: f32,
     ) {
-        let resolve = |h: Option<HeroRef<'_>>| {
-            h.map(|h| plx_ui::widgets::resolve_tex_wh_on(h.item.sid.raw(), &h.item.art, 1280, 720, 0))
+        let resolve = |h: Option<&PmsMovie>| {
+            h.map(|h| plx_ui::widgets::resolve_tex_wh_on(h.sid.raw(), &h.art, 1280, 720, 0))
                 .unwrap_or((0, 0.0, 0.0))
         };
         let changed = match (self.keyed.as_ref(), selected) {
@@ -443,7 +443,7 @@ impl Backdrop {
             (None, None) => false,
             _ => true,
         };
-        let art_of = |h: Option<HeroRef<'_>>| h.map(|h| (h.item.sid.raw(), h.item.art.clone()));
+        let art_of = |h: Option<&PmsMovie>| h.map(|h| (h.sid.raw(), h.art.clone()));
         if changed {
             // A replacement in place (no slide carries an outgoing hero) holds the picture that was
             // showing beneath the new one; a flip, or a first selection, holds nothing.
@@ -464,8 +464,8 @@ impl Backdrop {
             self.outgoing_tex = (0, 0.0, 0.0);
         }
         self.pending_art.clear();
-        if let Some(h) = hero.filter(|h| snap < HERO_ART_CULL && self.tex.0 == 0 && !h.item.art.is_empty()) {
-            self.pending_art.push_str(&h.item.art);
+        if let Some(h) = hero.filter(|h| snap < HERO_ART_CULL && self.tex.0 == 0 && !h.art.is_empty()) {
+            self.pending_art.push_str(&h.art);
         }
 
         if changed {
@@ -476,22 +476,24 @@ impl Backdrop {
             self.art.jump(f32::from(self.tex.0 != 0 && self.held.is_none()));
             if self.keyed.is_none() {
                 self.wash
-                    .jump(wash_corners(hero.map(|h| h.item), self.grid_target, snap));
+                    .jump(wash_corners(hero, self.grid_target, snap));
             }
             self.keyed = selected.cloned();
         }
     }
 
+    /// Returns whether focus has dwelled on `grid_item` ([`Self::dwelled`]): the focus preview's
+    /// backdrop switch rides the same dwell as the wash, so one clock governs both.
     fn update(
         &mut self,
-        hero: Option<HeroRef<'_>>,
-        outgoing: Option<HeroRef<'_>>,
+        hero: Option<&PmsMovie>,
+        outgoing: Option<&PmsMovie>,
         grid_item: Option<&PmsMovie>,
         selected: Option<&(plx_plex::plex::ServerId, String)>,
         snap: f32,
         dt: f32,
         ms: u32,
-    ) {
+    ) -> bool {
         self.bind(hero, outgoing, selected, snap);
         // decorative hero-art reveal dissolve (same reason as the wash below)
         plx_machine::motion::report::decorative(|| {
@@ -523,11 +525,12 @@ impl Backdrop {
         // decorative colour dissolve under the page — must not hold the page-freeze snapshot
         plx_machine::motion::report::decorative(|| {
             self.wash.step(
-                wash_corners(hero.map(|h| h.item), self.grid_target, snap),
+                wash_corners(hero, self.grid_target, snap),
                 AmbientWash::K,
                 dt,
             )
         });
+        dwelled
     }
 
     /// **Draw the page's backdrop: the ground (wash and photograph) and the shared side and shelf
@@ -837,6 +840,13 @@ pub struct HomeScreen {
     hold_hint: HoldHint,
     /// The ground the hero's controls are keyed to, eased ([`HeroTint`]): paint state, not canon.
     tint: HeroTint,
+    /// **The focus preview's backdrop identity**: the shelf card whose art the hero area shows
+    /// while focus rests on a shelf (the preview text itself is read straight from focus, so it
+    /// answers at once; the art follows only after the wash dwell, [`Backdrop::dwelled`], so a
+    /// held key crossing cards does not re-key the backdrop on every card). `None` while the
+    /// carousel's own hero is the backdrop. Paint state, not canon: the carousel selection
+    /// (`carousel`) never moves for a preview, so focus returning to the hero restores it whole.
+    preview_art: Option<(plx_plex::plex::ServerId, String)>,
     backdrop: Backdrop,
     grid: Grid,
     /// Wall-clock airing phase stamp of the Home Recent channels row (`0` when absent or without wall time); paint/input reason, not canon.
@@ -895,6 +905,7 @@ impl HomeScreen {
             disc: HeroDisc::default(),
             hold_hint: HoldHint::new(),
             tint: HeroTint::default(),
+            preview_art: None,
             backdrop: Backdrop::new(),
             grid: Grid::new(),
             live_clock_stamp: 0,
@@ -1595,6 +1606,40 @@ impl HomeScreen {
             .or_else(|| Self::first_hero(view))
     }
 
+    /// **The focus preview's item**: the shelf card focus rests on, when it is a library title
+    /// the hero area can describe (a movie, show, season, episode or collection with a rating
+    /// key). A Live TV channel, a placeholder slot and a linked heading preview nothing, and
+    /// neither does the hero itself: the carousel is already showing that title.
+    fn preview_focus<'a>(&self, view: HubsView<'a>, focus: Option<Located>) -> Option<&'a PmsMovie> {
+        let Some(Located::Item(row, col)) = focus else { return None };
+        self.item_at(view, row, col)
+            .filter(|m| !m.rk.is_empty() && (0..=plx_data::pms::KIND_COLLECTION).contains(&m.kind))
+    }
+
+    /// The card named by `id` in the rows the page currently holds, if it is still there.
+    fn item_by_identity<'a>(&self, view: HubsView<'a>, id: &(plx_plex::plex::ServerId, String)) -> Option<&'a PmsMovie> {
+        (0..self.rows.len()).filter_map(|row| self.hub(view, row))
+            .flat_map(|hub| hub.items.iter())
+            .map(|m| &**m)
+            .find(|m| m.sid == id.0 && m.rk == id.1)
+    }
+
+    /// **What the backdrop shows**: the preview card's art once it has dwelled
+    /// ([`Self::preview_art`]) while focus is still on a shelf, else the carousel hero. The
+    /// identity beside it is the bind's change key. The outgoing slide layer belongs to the
+    /// carousel alone, so a preview backdrop carries none (the bind's held-art dissolve covers
+    /// the switch).
+    fn backdrop_display<'a>(&self, view: HubsView<'a>, focus: Option<Located>)
+        -> (Option<&'a PmsMovie>, Option<(plx_plex::plex::ServerId, String)>, Option<&'a PmsMovie>) {
+        if self.preview_focus(view, focus).is_some() {
+            if let Some(item) = self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id)) {
+                return (Some(item), self.preview_art.clone(), None);
+            }
+        }
+        (self.selected_hero(view).map(|h| h.item), self.carousel.clone(),
+         self.outgoing_hero(view).map(|h| h.item))
+    }
+
     fn outgoing_hero<'a>(&self, view: HubsView<'a>) -> Option<HeroRef<'a>> {
         self.outgoing
             .as_ref()
@@ -2171,18 +2216,41 @@ impl HomeScreen {
         let grid_item = self
             .focused_grid(visible_focus)
             .and_then(|(r, c)| self.item_at(view, r, c));
-        let selected = self.selected_hero(view);
-        let outgoing = self.outgoing_hero(view);
-        self.backdrop.update(
-            selected,
+        let focus_loc = self.focused_loc(visible_focus);
+        let preview = self.preview_focus(view, focus_loc);
+        // Under a cover (the item menu over a card) focus is the surface's, not the shelf's:
+        // the preview stands as it was, so the host picture the glass freezes does not swap
+        // back to the carousel behind the menu.
+        let grid_item = grid_item.or_else(|| self.covered.then(|| {
+            self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id))
+        }).flatten());
+        let (displayed, displayed_id, outgoing) = self.backdrop_display(view, focus_loc);
+        let dwelled = self.backdrop.update(
+            displayed,
             outgoing,
             grid_item,
-            self.carousel.as_ref(),
+            displayed_id.as_ref(),
             self.snap.pos,
             dt,
             t.ms,
         );
-        self.prefetch(view);
+        // The preview's backdrop follows the dwell; leaving the shelves returns it to the
+        // carousel at once. A switch is a picture change the gate must present even if every
+        // spring has settled.
+        let want_art = if self.covered {
+            self.preview_art.clone()
+        } else {
+            match preview {
+                Some(item) if dwelled => Some((item.sid, item.rk.clone())),
+                Some(_) => self.preview_art.clone(),
+                None => None,
+            }
+        };
+        if want_art != self.preview_art {
+            self.preview_art = want_art;
+            fx.invalidate(Provenance::Input);
+        }
+        self.prefetch(view, preview);
         let hint = self.hint_input(cx, snap_moving);
         if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
             fx.push(Fx::HoldHint(event));
@@ -2218,7 +2286,7 @@ impl HomeScreen {
     /// residency (≈7.4 MB of the 44 MB ceiling) while Home's billboard is up.
     ///
     /// The neighbours' clearLogos stay speculative: a late logo is a small pop, not a blank panel.
-    fn prefetch(&self, view: HubsView<'_>) {
+    fn prefetch(&self, view: HubsView<'_>, preview: Option<&PmsMovie>) {
         use plx_ui::tex::Warm;
         if !neighbours_armed(self.snap.pos) {
             return;
@@ -2237,6 +2305,13 @@ impl HomeScreen {
             && plx_ui::tex::source_idle())
         {
             return;
+        }
+        // The preview's clearLogo first: its title is the one on screen while focus rests on
+        // the shelf, and a late logo pops over the typed fallback.
+        if let Some(item) = preview {
+            if plx_ui::tex::logo_warm(item.sid.raw(), hero_logo_source(item)) == Warm::Claimed {
+                return;
+            }
         }
         for hero in neighbours() {
             if plx_ui::tex::logo_warm(hero.item.sid.raw(), hero_logo_source(hero.item))
@@ -2519,12 +2594,8 @@ impl HomeScreen {
         let slide = self.slide_offsets();
         // Re-bind the art to the heroes `slide` is about: an event delivered after this frame's
         // `Tick` (a manual flip) has changed them since `update` ran (`Backdrop::bind`).
-        self.backdrop.bind(
-            self.selected_hero(view),
-            self.outgoing_hero(view),
-            self.carousel.as_ref(),
-            self.snap.pos,
-        );
+        let (displayed, displayed_id, outgoing) = self.backdrop_display(view, focus);
+        self.backdrop.bind(displayed, outgoing, displayed_id.as_ref(), self.snap.pos);
         let shade = self.backdrop_shade(&env);
         plx_ui::profile::phase("hm.backdrop", || {
             self.backdrop.draw(p, &env, slide, shade, self.dive_rests())
@@ -2588,6 +2659,22 @@ impl HomeScreen {
         measure: &dyn Measure,
         press_scale: plx_machine::machine::PressRead<u32>,
     ) {
+        // **The focus preview**: focus resting on a shelf card puts that card's info in the
+        // hero area (title, metadata, synopsis over its backdrop) and stands the carousel's
+        // action row and pager down — they act on the carousel title, which is not the title
+        // on show, and a press must never land on a title the picture does not name. The
+        // seats are untouched: Up from the shelf still lands on the hero controls, and the
+        // preview ends the moment it does. A slide in flight and the status read-out keep
+        // their own picture.
+        if self.slide_offsets().is_none() && status_read(view).is_none() {
+            let preview = self.preview_focus(view, focus).or_else(|| self.covered.then(|| {
+                self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id))
+            }).flatten());
+            if let Some(item) = preview {
+                hero_content(item, p, 0.0, measure);
+                return;
+            }
+        }
         let Some(hero) = self.selected_hero(view) else {
             return;
         };
@@ -2836,7 +2923,11 @@ impl HomeScreen {
         if !f.records_stops() { return; }
         let focus = f.focus.current;
         let (slots, hero_len) = self.hero_slots(view);
-        if self.snap.pos < 0.5 {
+        // Under a focus preview the hero controls are not drawn, so they take no pointer stop
+        // either: an invisible Play over the preview's backdrop would play the carousel title.
+        let previewing = self.preview_focus(view, self.focused_loc(self.visible_focus(focus))).is_some()
+            && status_read(view).is_none();
+        if self.snap.pos < 0.5 && !previewing {
             for &slot in &slots[..hero_len] {
                 let elem = hero_elem(slot);
                 let Some(placed) = Focusable::<H>::place(self, &elem, f.cx, At::Drawn) else {
@@ -3042,7 +3133,7 @@ impl LogicalState for HomeScreen {
             // focus decision reads it, and it is not hashed (the way `status_ms` is not).
             hold_hint: _,
             // Wall-clock airing phase stamp of the Live TV row: invalidation tracker only.
-            live_clock_stamp: _ } = self;
+            live_clock_stamp: _, preview_art: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -4592,7 +4683,7 @@ fn prefetch_armed(snap: f32, sliding: bool) -> bool {
 /// The copy beneath the title. Playback progress lives in the action row.
 enum HeroLine<'a> {
     Premise(&'a str),
-    Metadata { identity: String, date: String, length: String, genres: String, quality: Option<String>, range: Option<&'static str>, rating: &'a str },
+    Metadata { identity: String, date: String, length: String, genres: String, score: String, quality: Option<String>, range: Option<&'static str>, rating: &'a str },
 }
 
 fn hero_resumes(hero: &PmsMovie) -> bool {
@@ -4655,15 +4746,27 @@ fn hero_line(hero: &PmsMovie) -> Option<HeroLine<'_>> {
         };
         let range = if is_show { None } else { fmt::dynamic_range(plx_base::detail_parts::DynamicRange::carried(hero.hdr, hero.dolby_vision)) };
         let rating = hero.rating.trim();
-        if !(identity.is_empty() && date.is_empty() && length.is_empty() && genres.is_empty() && quality.is_none() && range.is_none() && rating.is_empty()) {
-            return Some(HeroLine::Metadata { identity, date, length, genres, quality, range, rating });
+        let score = hero.audience_rating.filter(|s| *s > 0.0)
+            .map_or_else(String::new, |s| fmt::decimal(f64::from(s), 1));
+        if !(identity.is_empty() && date.is_empty() && length.is_empty() && genres.is_empty() && score.is_empty() && quality.is_none() && range.is_none() && rating.is_empty()) {
+            return Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating });
         }
     }
     Some(first_sentence(&hero.summary)).filter(|s| !s.is_empty()).map(HeroLine::Premise)
 }
 
-/// **Home's hero text** (owner's board CW-13 v2): the title (clearLogo, or its typed fallback) and ONE
-/// metadata block beneath it. The identity band is one line in reading ink. A premise can wrap.
+/// The short synopsis under a metadata band: the summary's first sentence, for the kinds that
+/// carry a band. A premise line already IS that sentence, so it gets no second copy.
+fn hero_synopsis_text<'a>(hero: &'a PmsMovie, line: &Option<HeroLine<'a>>) -> Option<&'a str> {
+    match line {
+        Some(HeroLine::Metadata { .. }) => Some(first_sentence(&hero.summary)).filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// **Home's hero text** (owner's board CW-13 v2, plus the focus preview's info): the title
+/// (clearLogo, or its typed fallback), the metadata band beneath it, and the short synopsis
+/// under that. The identity band is one line in reading ink. A premise can wrap.
 fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     if !on_axis(
         MARGIN_X + dx,
@@ -4677,10 +4780,15 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), hero_title(hero), LogoRung::Hero)
         .draw(p, hero_title_band(&stack), measure);
     let Some(block) = stack.block else { return };
+    let synopsis = hero_synopsis_text(hero, &line);
     match line {
-        Some(HeroLine::Metadata { identity, date, length, genres, quality, range, rating }) => {
-            let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, block.h);
-            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres], quality.as_deref(), range, rating, measure);
+        Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating }) => {
+            let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, HOME_LABEL_H);
+            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres, &score], quality.as_deref(), range, rating, measure);
+            if let Some(synopsis) = synopsis {
+                home_synopsis(synopsis).draw(p, Rect::new(
+                    MARGIN_X, block.y + HOME_LABEL_H + theme::space::SM, theme::hero::HOME_SYNOPSIS_W, 0.0));
+            }
         }
         Some(HeroLine::Premise(premise)) => {
             home_synopsis(premise).draw(p, Rect::new(MARGIN_X, block.y, theme::hero::HOME_SYNOPSIS_W, 0.0));
@@ -4701,7 +4809,8 @@ fn hero_title(hero: &PmsMovie) -> &str {
 fn hero_ladder(hero: &PmsMovie) -> (plx_ui::landing_hero::HomeStack, Option<HeroLine<'_>>) {
     let line = hero_line(hero);
     let block_h = match &line {
-        Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H),
+        Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H + hero_synopsis_text(hero, &line)
+            .map_or(0.0, |s| theme::space::SM + home_synopsis(s).measure_h(theme::hero::HOME_SYNOPSIS_W))),
         Some(HeroLine::Premise(premise)) => Some(home_synopsis(premise).measure_h(theme::hero::HOME_SYNOPSIS_W)),
         None => None,
     };

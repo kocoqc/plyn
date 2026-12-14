@@ -12,7 +12,7 @@ fn hero_with_art(art: &str) -> PmsMovie {
 fn bound(art: &str, snap: f32) -> Backdrop {
     let movie = hero_with_art(art);
     let mut b = Backdrop::new();
-    b.bind(Some(HeroRef { item: &movie, source: "" }), None, None, snap);
+    b.bind(Some(&movie), None, None, snap);
     b
 }
 

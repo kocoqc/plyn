@@ -31,6 +31,7 @@ pub(crate) struct CommandResources<'a> {
     pub(crate) rec: &'a mut super::recorder::Recplay,
     pub(crate) boot_initial: &'a mut Option<super::bootstrap::Initial>,
     pub(crate) theme_music: &'a mut super::theme_music::ThemeMusicController,
+    pub(crate) running: &'a mut bool,
 }
 
 struct ScreenCommandApp<'a, 'owners> {

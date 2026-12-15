@@ -711,6 +711,14 @@
     "value": "Roboto",
     "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the Roboto typeface. Keep the name as it is."
   },
+  "settings.subtitle_style.font.montserrat": {
+    "value": "Montserrat",
+    "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the Montserrat typeface. Keep the name as it is."
+  },
+  "settings.subtitle_style.font.nunito": {
+    "value": "Nunito",
+    "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the Nunito typeface. Keep the name as it is."
+  },
   "settings.subtitle_style.title": {
     "value": "Subtitle style",
     "description": "The Subtitle style page's title and the header of its list panel (drawn in capitals with a back mark): the one page where the position, size, font and color of text subtitles are set over sample pictures. Opened by the Style editor row in Settings and in the player's Subtitles > Style page."

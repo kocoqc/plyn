@@ -256,7 +256,7 @@ def verify_self_contained(macos: Path, frameworks: Path, resources: Path):
 BUNDLE_PKG_FILES = (
     "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttf", "appfont-emoji.ttf",
     "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf",
-    "OFL.txt", "subfont-arimo-bold.ttf", "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "OFL-subtitle-fonts.txt",
+    "OFL.txt", "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "subfont-montserrat-bold.ttf", "subfont-nunito-bold.ttf", "OFL-subtitle-fonts.txt",
     "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
     "le-roots.pem", "libass-plx.0.dylib",
 )

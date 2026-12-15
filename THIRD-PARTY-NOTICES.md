@@ -295,13 +295,11 @@ Their runs are shaped by the bundled ASS renderer's UI text surface (HarfBuzz, F
 FreeType, section 1.2), so Arabic, Persian, Urdu and Hebrew titles draw joined and in reading
 order instead of as empty boxes.
 
-**Subtitle fonts** — `subfont-arimo-bold.ttf`, `subfont-bevietnampro-bold.ttf`, `subfont-roboto-bold.ttf`
+**Subtitle fonts** — `subfont-bevietnampro-bold.ttf`, `subfont-roboto-bold.ttf`, `subfont-montserrat-bold.ttf`, `subfont-nunito-bold.ttf`
 The faces the subtitle Font choice offers besides Inter and the television's own LG Display (which is
 read from the set and not shipped): the upstream static Bold TrueTypes, shipped byte for byte
 (**unmodified**):
 
-- **Arimo Bold** — Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo).
-  sha256 `d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba`.
 - **Be Vietnam Pro Bold** — Copyright 2021 The Be Vietnam Pro Project Authors
   (https://github.com/bettergui/BeVietnamPro), from the Google Fonts repository
   (`ofl/bevietnampro/BeVietnamPro-Bold.ttf`).
@@ -310,6 +308,14 @@ read from the set and not shipped): the upstream static Bold TrueTypes, shipped 
   (https://github.com/googlefonts/roboto-classic), the `web/static/Roboto-Bold.ttf` of the
   roboto-3-classic v3.016 release.
   sha256 `07ee011e62fd0dd0639f730fe20f6a49e325ecc1110134fadfb0062acdee3772`.
+- **Montserrat Bold** — Copyright 2011 The Montserrat Project Authors
+  (https://github.com/JulietaUla/Montserrat), the upstream static
+  `fonts/ttf/Montserrat-Bold.ttf`.
+  sha256 `bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61`.
+- **Nunito Bold** — Copyright 2014 The Nunito Project Authors
+  (https://github.com/googlefonts/nunito), instanced at weight 700 from the Google Fonts
+  variable font (`ofl/nunito/Nunito[wght].ttf`) with fontTools, name records set to Bold.
+  sha256 `acf2feedcbad94f31f7cf8a2010a79e3074a0f6f576dbcf14718beba29b574bd`.
 
 Licence: **SIL Open Font License 1.1**; the fonts' copyright statements and the licence text ship in
 this package as `OFL-subtitle-fonts.txt`. No copyright statement declares a **Reserved Font
@@ -633,7 +639,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 - **2.1 Pinned C source (nanosvg): applies as written.** `svg.o` is linked into `libplx.so`.
 - **2.2 Icon artwork: applies as written.** The icons are compiled into the library (`include_str!`).
 - **2.3 Fonts: applies as written.** Inter (`res/appfont.ttf`, `res/appfont-bold.ttf`), the Noto CJK, Emoji, Arabic and Hebrew faces
-  (`res/appfont-*.ttf`), Arimo, Be Vietnam Pro and Roboto (`res/subfont-*-bold.ttf`), the Noto Sans script faces and their manifest (`res/fonts/subs/`),
+  (`res/appfont-*.ttf`), Be Vietnam Pro, Roboto, Montserrat and Nunito (`res/subfont-*-bold.ttf`), the Noto Sans script faces and their manifest (`res/fonts/subs/`),
   `res/OFL.txt`, and `res/OFL-subtitle-fonts.txt` are staged.
 - **2.4 Rust code: applies as written.** The same crates, built for `x86_64-unknown-linux-gnu`.
 - **2.5 Compiler runtime fragments: does not apply.** The startup objects named there are the webOS NDK's and `src/compat/getauxval.c` is built for

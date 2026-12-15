@@ -1315,7 +1315,7 @@ ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICO
 LAB_FILES = $(if $(LAB),pkg/lab.json,)
 # The alternative subtitle typefaces (the Font choice of the player's Style page and of Settings > Audio &
 # Subtitles > Subtitle style), SIL OFL 1.1, with its licence. `media::player::text_style::FontFace` names it.
-SUBTITLE_FONTS = pkg/subfont-arimo-bold.ttf pkg/subfont-bevietnampro-bold.ttf pkg/subfont-roboto-bold.ttf pkg/OFL-subtitle-fonts.txt
+SUBTITLE_FONTS = pkg/subfont-bevietnampro-bold.ttf pkg/subfont-roboto-bold.ttf pkg/subfont-montserrat-bold.ttf pkg/subfont-nunito-bold.ttf pkg/OFL-subtitle-fonts.txt
 # The Subtitle style page's sample scenes (Day, Night, Dusk; 1920x1080 JPEG), read from the install
 # directory by the image source (`tex::BUNDLED_PREFIX`).
 SUBTITLE_SCENES = pkg/subscene-day.jpg pkg/subscene-night.jpg pkg/subscene-dusk.jpg

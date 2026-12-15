@@ -18,6 +18,10 @@ ASSETS = {
         "7f738fe5c43c8872807b20e2d30d42163618de8a4daf7f48a939adac32c16847",
     "pkg/subfont-roboto-bold.ttf":
         "07ee011e62fd0dd0639f730fe20f6a49e325ecc1110134fadfb0062acdee3772",
+    "pkg/subfont-montserrat-bold.ttf":
+        "bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61",
+    "pkg/subfont-nunito-bold.ttf":
+        "acf2feedcbad94f31f7cf8a2010a79e3074a0f6f576dbcf14718beba29b574bd",
     "rust-modules/appkit/src/hud_format/fixtures/classic.plxhud":
         "32bf68e3a389a72ac96ad02ab6ad39feb5fcfd991a33f47f79067cd442d857b9",
     "site/hud/examples/classic.plxhud":

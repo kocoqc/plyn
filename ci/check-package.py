@@ -1686,7 +1686,7 @@ print("== shipped fonts ==")
 # Landed 2026-08-01: Inter (SIL OFL 1.1). This is now a REAL gate, not an XFAIL — its job is to
 # stop Monotype Arial coming back through a stale local copy, which is exactly how it would
 # return (the files are named appfont*.ttf, so nothing about the filename reveals the swap).
-ALLOWED = {"Inter", "Arimo", "Roboto", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR", "Noto Emoji",
+ALLOWED = {"Inter", "Roboto", "Montserrat", "Nunito", "Noto Sans", "Source Sans 3", "Noto Sans CJK KR", "Noto Emoji",
            "Noto Kufi Arabic", "Noto Sans Hebrew"}
 for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf", "pkg/appfont-emoji.ttf",
           "pkg/appfont-arabic.ttf", "pkg/appfont-arabic-bold.ttf", "pkg/appfont-hebrew.ttf", "pkg/appfont-hebrew-bold.ttf"):
@@ -1694,7 +1694,7 @@ for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf", "pkg
     check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
 # The subtitle Font choice's shipped face (SIL OFL 1.1, notices 2.3): the same gate, so a stand-in
 # under a subfont-*.ttf name cannot ship either.
-SUBTITLE_FONTS = {"pkg/subfont-arimo-bold.ttf": "Arimo", "pkg/subfont-bevietnampro-bold.ttf": "Be Vietnam Pro", "pkg/subfont-roboto-bold.ttf": "Roboto"}
+SUBTITLE_FONTS = {"pkg/subfont-bevietnampro-bold.ttf": "Be Vietnam Pro", "pkg/subfont-roboto-bold.ttf": "Roboto", "pkg/subfont-montserrat-bold.ttf": "Montserrat", "pkg/subfont-nunito-bold.ttf": "Nunito"}
 for f, want in SUBTITLE_FONTS.items():
     fam = font_family(ROOT / f)
     check(fam == want, f"{f} family={fam!r} is the shipped {want!r}")
@@ -1829,8 +1829,8 @@ expected = {
     # a 2020 firmware, silently — the fallback just never engages.
     "le-roots.pem",
     # The subtitle Font choice's shipped face with its licence, and the Subtitle style page's sample
-    # scenes: without them Arimo silently draws as Inter and the page shows its plain ground.
-    "subfont-arimo-bold.ttf", "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
+    # scenes: without them a shipped face silently draws as Inter and the page shows its plain ground.
+    "subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "subfont-montserrat-bold.ttf", "subfont-nunito-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
 data_blob = None

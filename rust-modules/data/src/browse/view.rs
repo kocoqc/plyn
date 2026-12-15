@@ -28,6 +28,9 @@ pub struct ListingSnapshot {
 struct ListingData {
     id: ListingId,
     library_type: super::LibraryType,
+    /// The Folders listing's path below the section root ([`super::FolderCrumb`]), outermost
+    /// first; empty at the root and outside Folders. The screen's Back and header read it.
+    folder_path: Arc<Vec<super::FolderCrumb>>,
     total: i64,
     fetch: SecFetch,
     items: SecItems,
@@ -126,6 +129,14 @@ impl ListingSnapshot {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn with_folder_path(mut self, folder_path: Vec<super::FolderCrumb>) -> Self {
+        if let Some(data) = &mut self.data {
+            data.folder_path = Arc::new(folder_path);
+        }
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_page(mut self, start: usize, items: Vec<crate::pms::PmsMovie>) -> Self {
         if let Some(data) = &mut self.data {
             for (offset, item) in items.into_iter().enumerate() {
@@ -207,6 +218,7 @@ impl ListingSnapshot {
                     section: 1,
                 },
                 library_type: super::LibraryType::default(),
+                folder_path: Arc::new(Vec::new()),
                 total: items.len() as i64,
                 fetch: SecFetch::Ready,
                 items: SecItems::from_vec(items),
@@ -339,6 +351,18 @@ impl<'a> ListingView<'a> {
     pub fn library_type(self) -> super::LibraryType {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
     }
+    /// The Folders listing's path below the root, outermost first; empty at the root.
+    pub fn folder_path(self) -> &'a [super::FolderCrumb] {
+        self.0.data.as_ref().map_or(&[], |s| &s.folder_path)
+    }
+    /// How deep in the folder tree the listing is: 0 is the section root.
+    pub fn folder_depth(self) -> usize {
+        self.folder_path().len()
+    }
+    /// The name of the folder being browsed, or `None` at the root.
+    pub fn folder_title(self) -> Option<&'a str> {
+        self.folder_path().last().map(|crumb| crumb.title.as_str())
+    }
     /// Is the A-Z LETTERS rail offered? The sort is the listing's Title entry
     /// ([`SortEntry::is_title_order`]: `titleSort` for the section's own listing, the server's declared
     /// composite for seasons and episodes), ascending (the order the counts sum in), and there are
@@ -348,7 +372,9 @@ impl<'a> ListingView<'a> {
     /// only while they describe them ([`Self::letters`]). A value sort has no letters rail, whatever
     /// the letters on hand; its bands are [`Self::bands_available`].
     pub fn rail_available(self) -> bool {
-        self.id().is_some()
+        // A folder listing is in the server's on-disk order: no letters rail lands on it.
+        self.library_type() != super::LibraryType::Folders
+            && self.id().is_some()
             && self
                 .sorts()
                 .get(self.sort_index())
@@ -359,7 +385,8 @@ impl<'a> ListingView<'a> {
     /// (`BandFamily::rail_ready`), and the counts of THIS listing put items in at least two of them
     /// ([`Self::bands`]). The title sort has the letters ([`Self::rail_available`]) and never both.
     pub fn bands_available(self) -> bool {
-        self.id().is_some() && self.bands().is_some_and(|bands| bands.populated() >= 2)
+        self.library_type() != super::LibraryType::Folders
+            && self.id().is_some() && self.bands().is_some_and(|bands| bands.populated() >= 2)
     }
     pub fn letter_start(self, index: usize) -> usize {
         self.letters()
@@ -421,6 +448,7 @@ impl super::BrowseState {
                 .map(|(id, state)| ListingData {
                     id,
                     library_type: state.library_type,
+                    folder_path: Arc::new(state.folder_path.clone()),
                     total: state.total,
                     fetch: state.fetch,
                     items: state.items.clone(),

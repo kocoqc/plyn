@@ -409,14 +409,20 @@ pub enum LibraryType {
     /// The section's collections — `all?type=18`, measured on PMS to page with `totalSize`, to
     /// answer `firstCharacter?type=18` and to declare `titleSort` as its only sort.
     Collections,
+    /// The section's folders on disk — `GET /library/sections/{key}/folder`, drilled into by the
+    /// `parent` value a folder row's key carries. Not a metadata type: the listing holds folder
+    /// rows (`PmsMovie::kind == KIND_FOLDER`) first, then the media directly in the folder, in
+    /// the server's order. No sort, filter or rail applies; the folder path is the query
+    /// ([`SecState::folder_path`]).
+    Folders,
 }
 
 impl LibraryType {
     /// The TYPE menu's rows for a section of `kind`, in menu order.
     pub fn offered(kind: SecKind) -> &'static [LibraryType] {
         match kind {
-            SecKind::Movie => &[Self::Primary, Self::Collections],
-            SecKind::Show => &[Self::Primary, Self::Seasons, Self::Episodes, Self::Collections],
+            SecKind::Movie => &[Self::Primary, Self::Collections, Self::Folders],
+            SecKind::Show => &[Self::Primary, Self::Seasons, Self::Episodes, Self::Collections, Self::Folders],
         }
     }
 
@@ -436,6 +442,7 @@ impl LibraryType {
             (Self::Seasons, _) => msg::browse_detail_seasons(n),
             (Self::Episodes, _) => msg::browse_detail_episodes(n),
             (Self::Collections, _) => msg::browse_search_items(n),
+            (Self::Folders, _) => msg::browse_search_items(n),
         }
     }
 
@@ -446,6 +453,7 @@ impl LibraryType {
             (Self::Seasons, _) => plx_os::i18n::msg::browse_kind_seasons_in(locale),
             (Self::Episodes, _) => plx_os::i18n::msg::browse_kind_episodes_in(locale),
             (Self::Collections, _) => plx_os::i18n::msg::browse_kind_collections_in(locale),
+            (Self::Folders, _) => plx_os::i18n::msg::browse_kind_folders_in(locale),
         }
     }
 
@@ -459,6 +467,9 @@ impl LibraryType {
             (Self::Seasons, _) => plx_os::i18n::msg::browse_library_no_seasons(library),
             (Self::Episodes, _) => plx_os::i18n::msg::browse_library_no_episodes(library),
             (Self::Collections, _) => plx_os::i18n::msg::browse_library_no_collections(library),
+            // The empty folder being browsed, which at the root is the library itself: the
+            // sentence names the folder, not the library.
+            (Self::Folders, _) => plx_os::i18n::msg::browse_library_folder_empty().to_string(),
         }
     }
 
@@ -472,6 +483,7 @@ impl LibraryType {
             (Self::Seasons, _) => Some(3),
             (Self::Episodes, _) => Some(4),
             (Self::Collections, _) => Some(18),
+            (Self::Folders, _) => None,
         }
     }
 
@@ -487,7 +499,7 @@ impl LibraryType {
     /// Unwatched switch is kept for when its own type is listed again (a genre never survives a
     /// type change, in the session or in the saved view: it names one type's menu).
     pub fn filters(self) -> bool {
-        self != Self::Collections
+        !matches!(self, Self::Collections | Self::Folders)
     }
 
     /// The word the saved view records this listing as ([`plx_plex::plex::session::LibraryView::listing`]):
@@ -499,6 +511,7 @@ impl LibraryType {
             Self::Seasons => "seasons",
             Self::Episodes => "episodes",
             Self::Collections => "collections",
+            Self::Folders => "folders",
         }
     }
 
@@ -509,6 +522,7 @@ impl LibraryType {
             "seasons" => Some(Self::Seasons),
             "episodes" => Some(Self::Episodes),
             "collections" => Some(Self::Collections),
+            "folders" => Some(Self::Folders),
             _ => None,
         }
     }
@@ -520,6 +534,7 @@ impl LibraryType {
             Self::Seasons => 1,
             Self::Episodes => 2,
             Self::Collections => 3,
+            Self::Folders => 4,
         }
     }
 }
@@ -568,6 +583,8 @@ impl SortEntry {
         match listing {
             LibraryType::Primary | LibraryType::Collections => self.key == "titleSort",
             LibraryType::Seasons | LibraryType::Episodes => self.key.split(',').next() == Some("show.titleSort"),
+            // A folder listing has no sort and no letters rail to land on.
+            LibraryType::Folders => false,
         }
     }
 
@@ -668,6 +685,15 @@ impl Cursor {
     }
 }
 
+/// One level of a section's folder path ([`SecState::folder_path`]): the `parent` value the
+/// folder endpoint is asked with for this level, and the folder's name as the server sent it
+/// (what the header control wears while the reader is inside it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderCrumb {
+    pub parent: String,
+    pub title: String,
+}
+
 /// Per-section browse state: the current query, the server-driven menus, the sparse item
 /// store, the library's own published shelves, and the remembered view (focus/scroll survive
 /// leaving the screen — state amnesia is the official app's loudest complaint).
@@ -729,6 +755,11 @@ struct SecState {
     /// listing and put back when it returns to the type it was on ([`LoanedView`]). The letters are
     /// not loaned: every type change forgets them and the listing it lands on asks again.
     loaned: Option<LoanedView>,
+    /// The folder path being browsed while [`LibraryType::Folders`] is listed: one crumb per
+    /// level below the section root, outermost first. Empty is the root. The current folder's
+    /// `parent` value is the last crumb's; Back pops one. Kept across the Collections loan
+    /// (returning to Folders lands in the same folder), reset when Folders is chosen afresh.
+    folder_path: Vec<FolderCrumb>,
     /// **The library's OWN shelves** — `Library Recommended`, as its server's owner arranged it.
     /// A field here rather than a store of its own because this struct is already the per-section
     /// aggregate; `section_hubs`' module doc argues it, and `reset()` clearing it on a profile
@@ -952,6 +983,7 @@ impl Default for SecState {
             bands_backoff: None,
             today: None,
             loaned: None,
+            folder_path: Vec::new(),
             hubs: Default::default(),
             fetch: SecFetch::Loading,
             total: -1,
@@ -1610,6 +1642,11 @@ impl BrowseState {
         let Some(state) = self.states.get_mut(current) else {
             return false;
         };
+        // No filter applies in a folder listing; the switch is kept for the listing it belongs
+        // to, exactly as under Collections, and a stray toggle changes nothing.
+        if state.library_type == LibraryType::Folders {
+            return false;
+        }
         if state.unwatched == on {
             return true;
         }
@@ -1628,6 +1665,14 @@ impl BrowseState {
         }
         let from = state.library_type;
         state.library_type = library_type;
+        // Choosing Folders afresh opens the section root; arriving back from the Collections
+        // loan keeps the folder the reader was in. Leaving Folders for anything but that loan
+        // forgets the path, so no later visit resumes mid-tree by accident.
+        if library_type == LibraryType::Folders && from != LibraryType::Collections {
+            state.folder_path.clear();
+        } else if !matches!(library_type, LibraryType::Folders | LibraryType::Collections) {
+            state.folder_path.clear();
+        }
         // Counts describe one metadata type, and what the section lists can change while the
         // Collections page is up: every type change drops them, and the listing it lands on asks.
         state.forget_letters();
@@ -1665,6 +1710,31 @@ impl BrowseState {
         // A new listing starts a new restore, and the viewer just chose it.
         state.sort_resolved = true;
         state.genre_resolved = true;
+        self.requery();
+        true
+    }
+    /// Drill into the folder `parent` names (a folder row's `PmsMovie::folder_parent`), titled
+    /// `title` as the server sent it. Only while Folders is listed; a new query, like a type
+    /// change, so the grid resets to its top and a page still out for the level left is dropped
+    /// by generation.
+    fn folder_open(&mut self, parent: String, title: String) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else { return false };
+        if state.library_type != LibraryType::Folders || parent.is_empty() {
+            return false;
+        }
+        state.folder_path.push(FolderCrumb { parent, title });
+        self.requery();
+        true
+    }
+    /// Back up one folder level. False at the root (and outside Folders), where Back is the
+    /// page's own ladder again.
+    fn folder_up(&mut self) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else { return false };
+        if state.library_type != LibraryType::Folders || state.folder_path.pop().is_none() {
+            return false;
+        }
         self.requery();
         true
     }
@@ -2004,7 +2074,7 @@ impl BrowseState {
         // does not describe the grid ([`SecState::letters_owed`]), and so are a value sort's bands
         // ([`SecState::bands_owed`]).
         let owed = self.cur_state().zip(self.section_kind(current)).map(|(state, kind)| match which {
-            listing_jobs::Directory::Genres => !state.genres_done,
+            listing_jobs::Directory::Genres => !state.genres_done && state.library_type != LibraryType::Folders,
             listing_jobs::Directory::Letters => state.letters_owed(),
             listing_jobs::Directory::Bands => state.bands_owed(kind),
         });
@@ -2158,6 +2228,10 @@ impl BrowseState {
                         }
                         landed
                     }
+                    // Folder navigation is not a saved-view field: the listing type is
+                    // remembered, the depth is not, so a restart opens the root.
+                    Some(QueryEdit::FolderOpen { parent, title }) => self.folder_open(parent, title),
+                    Some(QueryEdit::FolderUp) => self.folder_up(),
                     None => true,
                 }
             }
@@ -3760,15 +3834,21 @@ impl BrowseState {
             let Some(found) = found else { return };
             found
         };
-        let include_meta = state.sorts.is_empty();
-        let sort = state.sorts.get(state.sort_idx)
-            .map(|sort| sort.query(state.sort_desc))
-            .unwrap_or_default();
-        let filters = state.query_filters(section.kind);
+        let folders = state.library_type == LibraryType::Folders;
+        // A folder page asks the folder endpoint for the current level: no menu to discover,
+        // no sort or filter term, no saved sort to restore.
+        let folder_parent = folders.then(|| state.folder_path.last().map(|crumb| crumb.parent.clone()));
+        let include_meta = !folders && state.sorts.is_empty();
+        let sort = if folders { String::new() } else {
+            state.sorts.get(state.sort_idx)
+                .map(|sort| sort.query(state.sort_desc))
+                .unwrap_or_default()
+        };
+        let filters = if folders { Vec::new() } else { state.query_filters(section.kind) };
         // Every listing but the section's own default is ordered by the menu it has just
         // discovered — seasons and episodes by Show, collections by the Title they declare.
-        let confirm_sort = state.library_type != LibraryType::Primary;
-        let restore = self.restore_for(current);
+        let confirm_sort = !folders && state.library_type != LibraryType::Primary;
+        let restore = if folders { None } else { self.restore_for(current) };
         let gen = self.query_gen();
         let section_key = section.key;
         let Some(sid) = self.section_sid(current) else { return };
@@ -3781,7 +3861,7 @@ impl BrowseState {
             plx_machine::job::Job {
                 addr: listing_jobs::listing_addr(id),
                 req: listing_jobs::BrowsePageReq::new(
-                    sid, key, gen, current, start, section_key, sort, filters, include_meta, confirm_sort, restore),
+                    sid, key, gen, current, start, section_key, sort, filters, include_meta, confirm_sort, restore, folder_parent),
             },
             listing_jobs::BrowsePagePort::of(adapter),
         ));
@@ -4145,6 +4225,41 @@ fn fetch_listing_page(
                 None => resolved.sort = false,
             }
         }
+    }
+    if query.folder_parent.is_some() {
+        // A folder page: folder rows first, then the media directly in the folder, each in the
+        // server's order within its kind. The server lists them so already; the stable
+        // partition keeps the promise on a page that interleaves them. Folder rows arrive as
+        // `Metadata` of type `folder` (their key carries the `parent` that opens them) and, on
+        // some servers, as `Directory` rows of the same shape — both are read, deduplicated by
+        // parent value, so neither spelling can double a folder.
+        let mut items: Vec<PmsMovie> = container.metadata.iter().map(|item| parse_item(item, sid)).collect();
+        for directory in &container.directory {
+            let Some(parent) = crate::pms::folder_parent_of_key(&directory.key) else { continue };
+            if items.iter().any(|item| item.folder_parent.as_deref() == Some(parent.as_str())) {
+                continue;
+            }
+            items.push(PmsMovie {
+                sid,
+                sec: query.section_key,
+                title: directory.title.clone(),
+                kind: crate::pms::KIND_FOLDER,
+                folder_parent: Some(parent),
+                ..Default::default()
+            });
+        }
+        items.sort_by_key(|item| item.kind != crate::pms::KIND_FOLDER);
+        // `totalSize` pages the folder endpoint as it does `/all`. Where a server omits it, a
+        // short page is the end and a full page promises one more page of skeletons, which the
+        // next read either fills or shrinks away — never a truncated folder.
+        let total = if container.total_size > 0 {
+            container.total_size
+        } else if (items.len() as i64) < query.size {
+            query.start + items.len() as i64
+        } else {
+            query.start + items.len() as i64 + query.size
+        };
+        return ListingPage { items, total, sorts: None, restored: None, genres: None, genre: None, resolved };
     }
     let total = if container.total_size > 0 || container.metadata.is_empty() { container.total_size }
         else { query.start + container.metadata.len() as i64 };
@@ -5265,17 +5380,17 @@ mod localized_type_tests {
     fn library_type_titles_translate_without_changing_the_pms_query_type() {
         use plx_os::i18n::{LocaleContext, Preference};
         for (preference, expected) in [
-            (Preference::En, ["Movies", "Collections", "TV Shows", "Seasons", "Episodes", "Collections"]),
-            (Preference::Es, ["Películas", "Colecciones", "Series", "Temporadas", "Episodios", "Colecciones"]),
-            (Preference::Be, ["Фільмы", "Калекцыі", "Серыялы", "Сезоны", "Серыі", "Калекцыі"]),
-            (Preference::Fr, ["Films", "Collections", "Séries", "Saisons", "Épisodes", "Collections"]),
-            (Preference::De, ["Filme", "Sammlungen", "Serien", "Staffeln", "Episoden", "Sammlungen"]),
-            (Preference::Hu, ["Filmek", "Gyűjtemények", "Sorozatok", "Évadok", "Epizódok", "Gyűjtemények"]),
+            (Preference::En, ["Movies", "Collections", "Folders", "TV Shows", "Seasons", "Episodes", "Collections", "Folders"]),
+            (Preference::Es, ["Películas", "Colecciones", "Carpetas", "Series", "Temporadas", "Episodios", "Colecciones", "Carpetas"]),
+            (Preference::Be, ["Фільмы", "Калекцыі", "Папкі", "Серыялы", "Сезоны", "Серыі", "Калекцыі", "Папкі"]),
+            (Preference::Fr, ["Films", "Collections", "Dossiers", "Séries", "Saisons", "Épisodes", "Collections", "Dossiers"]),
+            (Preference::De, ["Filme", "Sammlungen", "Ordner", "Serien", "Staffeln", "Episoden", "Sammlungen", "Ordner"]),
+            (Preference::Hu, ["Filmek", "Gyűjtemények", "Mappák", "Sorozatok", "Évadok", "Epizódok", "Gyűjtemények", "Mappák"]),
         ] {
             let locale = LocaleContext::resolve(preference, None, None, None, None);
             let rows = LibraryType::offered(SecKind::Movie).iter().map(|&t| (t, SecKind::Movie))
                 .chain(LibraryType::offered(SecKind::Show).iter().map(|&t| (t, SecKind::Show)));
-            let wire = [None, Some(18), Some(2), Some(3), Some(4), Some(18)];
+            let wire = [None, Some(18), None, Some(2), Some(3), Some(4), Some(18), None];
             for (((kind, section), wire_type), title) in rows.zip(wire).zip(expected) {
                 assert_eq!(kind.title_in(section, &locale), title);
                 assert_eq!(kind.plex_type(section), wire_type);

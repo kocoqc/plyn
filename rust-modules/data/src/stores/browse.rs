@@ -786,6 +786,11 @@ pub enum QueryEdit {
     Unwatched(bool),
     Genre(Option<String>),
     LibraryType(LibraryType),
+    /// Drill into a folder of the Folders listing: the `parent` value its row carries and its
+    /// name as the server sent it.
+    FolderOpen { parent: String, title: String },
+    /// Back up one folder level of the Folders listing.
+    FolderUp,
 }
 
 #[derive(Clone, Debug)]

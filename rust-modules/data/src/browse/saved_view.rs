@@ -167,6 +167,22 @@ mod tests {
         assert_eq!(view.listing_sort(), None, "the new listing has no remembered order yet");
     }
 
+    /// Folders is remembered like any listing (the depth is not: a restart opens the root),
+    /// and the flat listing's sort survives the visit.
+    #[test]
+    fn choosing_folders_is_remembered_and_keeps_the_own_sort() {
+        let snap = ViewSnapshot {
+            listing: LibraryType::Folders, sort_resolved: false, genre_resolved: false,
+            sort: None, unwatched: false, genre: None,
+        };
+        let view = merge(Some(&stored()), "m", 1, &snap, ViewField::Listing);
+        assert_eq!(view.listing, "folders");
+        assert_eq!(LibraryType::from_wire(&view.listing), Some(LibraryType::Folders));
+        assert_eq!(view.primary_sort(), Some(("viewCount", true)));
+        assert!(view.genre.is_empty());
+        assert_eq!(view.listing_sort(), None);
+    }
+
     #[test]
     fn the_listings_sort_is_kept_while_its_menu_is_still_unknown() {
         let mut before = stored();

@@ -52,12 +52,15 @@ pub(crate) use plx_base::hold::{clamp_hold, HOLD_ROWS};
 /// raw index names. Holding the window to this size keeps the two from ever disagreeing.
 pub const MAX_SHELF_ITEMS: usize = 24;
 
-/// `PmsMovie::kind` of a movie, a TV show, a season and an episode (a collection is 4).
+/// `PmsMovie::kind` of a movie, a TV show, a season and an episode (a collection is 4, a folder
+/// of the Folders listing is 5 — not a metadata item at all: no ratingKey, opened by the
+/// `parent` value in [`PmsMovie::folder_parent`]).
 pub const KIND_MOVIE: c_int = 0;
 pub const KIND_SHOW: c_int = 1;
 pub const KIND_SEASON: c_int = 2;
 pub const KIND_EPISODE: c_int = 3;
 pub const KIND_COLLECTION: c_int = 4;
+pub const KIND_FOLDER: c_int = 5;
 
 pub fn listable(type_str: &str) -> bool {
     matches!(type_str, "movie" | "show" | "season" | "episode")
@@ -114,7 +117,13 @@ pub struct PmsMovie {
     #[serde(with = "record::blur_bits")]
     pub blur: [[f32; 3]; 4],
     pub has_blur: bool,
-    pub kind: c_int, // 0 = movie, 1 = show, 2 = season, 3 = episode, 4 = collection
+    pub kind: c_int, // 0 = movie, 1 = show, 2 = season, 3 = episode, 4 = collection, 5 = folder
+    /// A folder row's opening address: the `parent` value its key carried
+    /// (`/library/sections/{k}/folder?parent=…`), asked back verbatim to drill in. `None` on
+    /// every media row. Kept out of `rk` on purpose: a folder has no ratingKey, and every
+    /// identity, hold and menu reader trusts `rk` to name a metadata item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_parent: Option<String>,
     pub resume_ms: i64,  // viewOffset — drives the Continue Watching resume bar
     pub show_rk: String, // parent show rk (episode: grandparent; season: parent)
     /// The title's catalog id, decoded once from `guid` (`plex://movie|show/<24 hex>`); `None` when
@@ -585,7 +594,7 @@ pub(crate) fn clean(s: &str) -> String {
 /// `false` rather than a zero a reader could mistake for a value.
 fn fill_caption_facts(m: &mut PmsMovie, it: &plx_plex::plex::Metadata) {
     let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
-    m.subtype = some(&it.subtype);
+    m.subtype = (m.kind == KIND_COLLECTION).then(|| some(&it.subtype)).flatten();
     m.smart = m.kind == KIND_COLLECTION && it.smart;
     // The wire half is `Metadata::listing_facts`, the one rule the Watchlist's matched copies read too.
     let facts = it.listing_facts();
@@ -604,6 +613,44 @@ fn fill_caption_facts(m: &mut PmsMovie, it: &plx_plex::plex::Metadata) {
     m.leaf_count = facts.leaf_count;
     m.viewed_leaf_count = facts.viewed_leaf_count;
     m.added_at = (it.added_at > 0).then_some(it.added_at);
+}
+
+/// The `parent` value a folder row's key carries (`/library/sections/{k}/folder?parent=…`),
+/// percent-decoded, or `None` when the key names no parent (a plain directory key is not a
+/// folder address this listing can drill into).
+pub fn folder_parent_of_key(key: &str) -> Option<String> {
+    let query = key.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("parent=") {
+            let decoded = percent_decode(value);
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+/// Percent-decode one query value (`%XX`, `+` as space); a malformed escape is kept verbatim,
+/// because the value is asked back to the server that sent it either way.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => { out.push(b' '); i += 1; }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => { out.push((hi * 16 + lo) as u8); i += 3; }
+                    _ => { out.push(bytes[i]); i += 1; }
+                }
+            }
+            b => { out.push(b); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parse one Plex `Metadata` item (from a section listing OR a hub) into a catalog row.
@@ -630,6 +677,7 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
         "season" => 2,
         "episode" => 3,
         "collection" => KIND_COLLECTION,
+        "folder" => KIND_FOLDER,
         _ => 0,
     };
     match m.kind {
@@ -656,14 +704,14 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     // movies/episodes key on viewCount absence (docs/pms-api.md §2)
     m.unwatched = match m.kind {
         1 | 2 => it.viewed_leaf_count == 0 && it.leaf_count > 0,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_FOLDER => false,
         _ => it.view_count == 0,
     };
     // …and DONE is its own question, not the negation of that one: for a container it takes ALL the
     // leaves, so a show three episodes in is neither (see the `watched` field's doc).
     m.watched = match m.kind {
         1 | 2 => it.leaf_count > 0 && it.viewed_leaf_count >= it.leaf_count,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_FOLDER => false,
         _ => it.view_count > 0,
     };
     // `childCount` is a collection's member count and a show's season count; on a movie, episode
@@ -684,7 +732,7 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     } else {
         0
     };
-    m.resume_ms = if m.kind == KIND_COLLECTION { 0 } else { it.view_offset };
+    m.resume_ms = if matches!(m.kind, KIND_COLLECTION | KIND_FOLDER) { 0 } else { it.view_offset };
     // poster: prefer the show poster for episodes (grandparentThumb) so a landscape
     // episode still doesn't fill a portrait card
     let thumb = if it.grandparent_thumb.is_empty() {
@@ -716,6 +764,15 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     m.logo = it.clear_logo().map(str::to_owned);
     m.summary = clean(&it.summary);
     m.rk = clean(&it.rating_key);
+    if m.kind == KIND_FOLDER {
+        // A folder row is an address, not an item: its key's `parent` value opens it, and
+        // whatever ratingKey-shaped field the server sent must not be mistaken for one.
+        m.folder_parent = folder_parent_of_key(&it.key)
+            .or_else(|| (!m.rk.is_empty()).then(|| m.rk.clone()));
+        m.rk = String::new();
+        m.thumb = String::new();
+        m.art = String::new();
+    }
     // the default version: codecs + Part[0].key (movies/episodes; a show container has none)
     if let Some((_, md)) = it.media_version(None) {
         m.vcodec = clean(&md.video_codec);

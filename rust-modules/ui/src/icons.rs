@@ -128,6 +128,10 @@ pub enum Icon {
     /// collection that has no artwork of its own (`ui::collection_tile`). Two stroked elements
     /// that never touch (a unit of air between them), so rule 1's crease cannot form.
     Collection,
+    /// A folder with its tab — a FOLDER of the library's Folders listing, drawn by the neutral
+    /// tile a folder wears in place of artwork (`ui::collection_tile`). One stroked path, the
+    /// tab and body a single outline, so no crease can form where they meet.
+    Folder,
     /// A play triangle behind a leading bar — **"Play from Start"** (restart, not resume), worn by
     /// the card menu's row of that name and by nothing else.
     ///
@@ -347,6 +351,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Episode => include_str!("../../../assets/icons/episode.svg"),
         Icon::Show => include_str!("../../../assets/icons/show.svg"),
         Icon::Collection => include_str!("../../../assets/icons/collection.svg"),
+        Icon::Folder => include_str!("../../../assets/icons/folder.svg"),
         Icon::Previous => include_str!("../../../assets/icons/previous.svg"),
         Icon::Next => include_str!("../../../assets/icons/next.svg"),
         Icon::PlayStart => include_str!("../../../assets/icons/play-start.svg"),

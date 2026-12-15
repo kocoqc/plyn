@@ -273,11 +273,11 @@ pub mod hero {
     /// Top of Home's action row: Play, the Watchlist disc, Info (the pager follows Info on the row's
     /// centre line). Everything above it on Home is one ladder that grows up from this
     /// line (`landing_hero::home_rows`).
-    pub const HOME_ACTIONS_Y: f32 = 668.0;
+    pub const HOME_ACTIONS_Y: f32 = 432.0;
     /// The Home pager recedes as the Continue Watching shelf gains focus.
     pub const HOME_PAGER_SHELF_ALPHA: f32 = 0.85;
     /// The block above the action row (the hero's one line: an episode label, a resumed movie's
-    /// time left, or an introduced hero's premise) ends this far above [`HOME_ACTIONS_Y`]: 638, the
+    /// time left, or an introduced hero's premise) ends this far above [`HOME_ACTIONS_Y`]: 402, the
     /// board's own number (it is not a rung of `space`).
     pub const HOME_ACTIONS_GAP: f32 = 30.0;
     /// The title's foot stands this far above the block under it.
@@ -322,7 +322,7 @@ pub mod shade {
     /// Where the edge shade begins and reaches full strength down the screen.
     pub const HOME_SIDE_Y: [f32; 2] = [110.0, 405.0];
     /// Strength at the left under the logo, metadata and actions.
-    pub const HOME_SIDE_A: f32 = 0.59;
+    pub const HOME_SIDE_A: f32 = 0.78;
     /// Opacity difference over which the side and shelf shades softly join.
     pub const EDGE_JOIN: f32 = 0.10;
 

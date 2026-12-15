@@ -2721,9 +2721,10 @@ impl HomeScreen {
     /// covers the shelves resting above the focused one. Cards with no score the server
     /// sent draw nothing.
     fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter, focused_only: bool) {
-        // Owner's reference proportions: pill 62x25, gap 6, radius 6, tight frame.
-        const PILL_H: f32 = 25.0;
-        const PILL_W: f32 = 62.0;
+        // Owner's locked proportions (2026-12-15): pill 71x29 at poster width
+        // 250, radius 7, tight frame, content scaled up with the frame.
+        const PILL_H: f32 = 29.0;
+        const PILL_W: f32 = 71.0;
         const PILL_GAP: f32 = 6.0;
         const INSET: f32 = 6.0;
         let focused_row = self.focused_grid(self.visible_focus(f.focus.current))
@@ -2749,9 +2750,9 @@ impl HomeScreen {
                 }
                 // The group stands CENTRED on the poster's foot; a pill that would run
                 // past the poster's edge drops off the end rather than shrinking.
-                const MARK_D: f32 = 14.0;
+                const MARK_D: f32 = 16.0;
                 const MARK_GAP: f32 = 4.0;
-                const VALUE_SIZE: i32 = 12;
+                const VALUE_SIZE: i32 = 15;
                 // Every pill the SAME width (owner, 2026-12-15) — the widest
                 // content sets it, shorter contents centre inside; a group that
                 // would run past the poster's edge drops pills off the end.
@@ -2789,8 +2790,8 @@ impl HomeScreen {
                 for (art, text, content_w) in &cells {
                     let w = &pill_w;
                     let pill = Rect::new(x, y, *w, PILL_H);
-                    p.rrect(pill, 6.0, 6.0, theme::POSTER_BADGE_BG);
-                    p.rring(pill, 6.0, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
+                    p.rrect(pill, 7.0, 7.0, theme::POSTER_BADGE_BG);
+                    p.rring(pill, 7.0, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
                     let mut text_x = x + (pill_w - content_w) * 0.5;
                     if let Some(art) = art {
                         // The owner's mockup: [IMDb yellow badge] 8.3 | [gold-circle m]
@@ -5068,82 +5069,6 @@ fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &
     if badges.is_empty() { x } else { x + theme::space::SM }
 }
 
-/// Draw provider score pills (coloured mark + bold score, bordered like the tech
-/// badges) from `x` at row top `y`.
-fn draw_rating_cells(p: Painter, x: f32, y: f32,
-    badges: &[(Option<plx_data::metadata::RatingArt>, String)], measure: &dyn Measure) {
-    const MARK_D: f32 = 26.0;
-    const PILL_H: f32 = 40.0;
-    const PILL_W: f32 = 80.0;
-    const VALUE_SIZE: i32 = 25;
-    use plx_data::metadata::RatingArt as A;
-    // Every pill the SAME size (owner, 2026-12-15: w:h 2.25), content centred.
-    let mut cells: Vec<(Option<A>, std::ffi::CString, f32, f32)> = Vec::new();
-    for (art, label) in badges {
-        let Ok(text) = std::ffi::CString::new(label.as_str()) else { continue };
-        let mark_w = match art {
-            Some(A::Imdb) => plx_ui::widgets::imdb_badge_w(MARK_D, measure) + 4.0,
-            Some(A::Tmdb) => plx_ui::widgets::tmdb_badge_w(MARK_D, measure) + 4.0,
-            Some(a) if !super::registry::captions::rating_mark(*a).is_empty() =>
-                MARK_D + 4.0,
-            _ => 0.0,
-        };
-        let text_w = measure.width(&text, VALUE_SIZE, true);
-        cells.push((*art, text, mark_w + text_w, text_w));
-    }
-    let pill_w = PILL_W;
-    let mut x = x;
-    for (art, text, content_w, text_w) in &cells {
-        if x + pill_w > MARGIN_X + HERO_COL_W {
-            break;
-        }
-        // Bordered pills matching the tech badges beside them (owner photo
-        // 2026-12-15): dark translucent ground, coloured 2px outline, slightly
-        // rounded ~5px.
-        let border = match art {
-            Some(A::Imdb) | Some(A::PopcornUpright | A::PopcornSpilled) => theme::GOLD_BADGE_BORDER,
-            Some(A::TomatoFresh | A::TomatoCertified) => theme::RATING_FRESH,
-            Some(A::TomatoRotten) => theme::RATING_MUTED,
-            Some(A::Tmdb) => theme::TECH_BLUE,
-            None => theme::TECH_GREY,
-        };
-        let pill = Rect::new(x, y + (RATING_ROW_H - PILL_H) * 0.5, pill_w, PILL_H);
-        p.rrect(pill, 10.0, 10.0, theme::POSTER_BADGE_BG);
-        p.rring(pill, 10.0, 2.0, border);
-        let mut cx = x + (pill_w - content_w) * 0.5;
-        if let Some(art) = art {
-            // Same marks as the poster pills: IMDb yellow badge, TMDB gradient
-            // badge, gold-circle m, tomato.
-            match art {
-                A::Imdb => {
-                    cx += plx_ui::widgets::imdb_badge(
-                        p, cx, y + RATING_ROW_H * 0.5, MARK_D, measure) + 4.0;
-                }
-                A::Tmdb => {
-                    cx += plx_ui::widgets::tmdb_badge(
-                        p, cx, y + RATING_ROW_H * 0.5, MARK_D, measure) + 4.0;
-                }
-                A::PopcornUpright | A::PopcornSpilled => {
-                    plx_ui::widgets::audience_mark(p, cx, y + RATING_ROW_H * 0.5, MARK_D);
-                    cx += MARK_D + 4.0;
-                }
-                _ => {
-                    for (mask, tint) in super::registry::captions::rating_mark(*art) {
-                        plx_ui::icons::draw(p, *mask,
-                            Rect::new(cx, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
-                    }
-                    if !super::registry::captions::rating_mark(*art).is_empty() {
-                        cx += MARK_D + 4.0;
-                    }
-                }
-            }
-        }
-        plx_ui::label::Label::new(text.as_ptr(), VALUE_SIZE, theme::TEXT_PRIMARY)
-            .bold().draw(p, Rect::new(cx, y, *text_w, RATING_ROW_H));
-        x += pill_w + theme::space::SM;
-    }
-}
-
 /// **A poster's rating pills**, from the flat rating pair the hub row already carries
 /// (`sort_info.rating`/`rating_image` for the critic score, `audience_rating`/
 /// `audience_image` for the audience one — the same fields Detail's badges read, in
@@ -5204,16 +5129,14 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     match line {
         Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating }) => {
             let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, HOME_LABEL_H);
-            let _ = (quality, range);
-            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres, &score], None, None, rating, measure);
-            // Prominent provider scores (Mẫu 1, Plex-like coloured marks) under the
-            // metadata band; the ladder reserved the row when any score exists.
-            let badges = poster_rating_badges(hero);
+            let _ = (quality, range, &score);
+            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres], None, None, rating, measure);
+            // Tech badges only under the metadata band (owner, 2026-12-15:
+            // rating pills live on the poster, not in the header).
             let tech = tech_badges(hero);
             let mut below = block.y + HOME_LABEL_H + theme::space::SM;
-            if !badges.is_empty() || !tech.is_empty() {
-                let after_tech = draw_tech_badges(p, MARGIN_X, below, &tech, measure);
-                draw_rating_cells(p, after_tech, below, &badges, measure);
+            if !tech.is_empty() {
+                draw_tech_badges(p, MARGIN_X, below, &tech, measure);
                 below += RATING_ROW_H + theme::space::SM;
             }
             if let Some(synopsis) = synopsis {
@@ -5241,7 +5164,7 @@ fn hero_ladder(hero: &PmsMovie) -> (plx_ui::landing_hero::HomeStack, Option<Hero
     let line = hero_line(hero);
     let block_h = match &line {
         Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H
-            + if poster_rating_badges(hero).is_empty() && tech_badges(hero).is_empty() { 0.0 } else { theme::space::SM + RATING_ROW_H }
+            + if tech_badges(hero).is_empty() { 0.0 } else { theme::space::SM + RATING_ROW_H }
             + hero_synopsis_text(hero, &line)
             .map_or(0.0, |s| theme::space::SM + home_synopsis(s).measure_h(theme::hero::HOME_SYNOPSIS_W))),
         Some(HeroLine::Premise(premise)) => Some(home_synopsis(premise).measure_h(theme::hero::HOME_SYNOPSIS_W)),

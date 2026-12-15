@@ -25,6 +25,8 @@ use plx_ui::consts::*;
 use plx_ui::hstack::Item;
 use plx_ui::frame::Budget;
 use plx_ui::hero_logo::{self, HeroLogo, LogoRung};
+use plx_ui::decision_alert::AlertAnswers;
+use plx_ui::decision_prompt::{DecisionPrompt, PromptStep};
 use plx_ui::hold_hint::{HintInput, HoldHint};
 use plx_ui::icons::Icon;
 use plx_ui::linked_heading::{self, LinkedHeading};
@@ -100,6 +102,14 @@ const HERO_NBTN: usize = 3;
 const PLAINTEXT_GROUP: GroupId = GroupId(0xF0);
 const PLAINTEXT_CANCEL_ELEM: u32 = 0x0F00;
 const PLAINTEXT_CONNECT_ELEM: u32 = 0x0F01;
+/// Exit confirmation (owner, 2026-12-16): Back at Home's root / EXIT asks
+/// "Thoát ứng dụng?" with Hủy / Thoát. No Vietnamese locale ships, so the
+/// owner's words are spelled here like `SEE_MORE_LABEL`.
+const EXIT_GROUP: GroupId = GroupId(0xF1);
+const EXIT_CANCEL_ELEM: u32 = 0x0F10;
+const EXIT_AFFIRM_ELEM: u32 = 0x0F11;
+const EXIT_ANSWERS: AlertAnswers =
+    AlertAnswers::new(EXIT_GROUP, EXIT_CANCEL_ELEM, EXIT_AFFIRM_ELEM, "cancel", "exit");
 
 /// Parent/container semantic strip keys. Positions are deliberately not encoded here.
 pub const STRIP_HOME_ELEM: u32 = plx_ui::dispatch::STRIP_BASE;
@@ -1211,6 +1221,10 @@ pub struct HomeScreen {
     clock: ClockWatch,
     /// The question, asked from the read-out's *Connect*.
     plaintext_alert: PlaintextAlert,
+    /// "Thoát ứng dụng?" — Hủy seated first, Thoát ends the process.
+    exit_prompt: DecisionPrompt,
+    /// Focus to restore when the exit question is cancelled.
+    exit_return: Option<u32>,
     hero_pop: CtlPop<HERO_NBTN>,
     /// The bookmark disc's membership, flip and the title it belongs to: input state fed by the
     /// application, never hashed (Detail's disc is the same).
@@ -1294,6 +1308,8 @@ impl HomeScreen {
             plaintext: OfferWatch::default(),
             clock: ClockWatch::default(),
             plaintext_alert: PlaintextAlert::new(PLAINTEXT_GROUP, PLAINTEXT_CANCEL_ELEM, PLAINTEXT_CONNECT_ELEM),
+            exit_prompt: DecisionPrompt::new(EXIT_GROUP, EXIT_CANCEL_ELEM, EXIT_AFFIRM_ELEM, c"Hủy", c"Thoát"),
+            exit_return: None,
             hero_pop: CtlPop::new(),
             disc: HeroDisc::default(),
             hold_hint: HoldHint::new(),
@@ -2649,6 +2665,7 @@ impl HomeScreen {
             self.plaintext_alert.withdraw();
         }
         self.plaintext_alert.update(dt);
+        self.exit_prompt.update(dt);
         self.status_ms = (self.status_ms + dt * 1000.0)
             % (plx_ui::widgets::Spinner::PERIOD_MS as f32 * 1000.0);
         self.hero_flip_cd = (self.hero_flip_cd - dt).max(0.0);
@@ -3157,11 +3174,12 @@ impl HomeScreen {
         plx_ui::testpat::draw(p);
         // A standing note, never a target: drawn over the page, records no stop and no hit rect.
         self.hold_hint.draw(p, f.measure);
-        if !self.plaintext_alert.visible() {
+        if !self.plaintext_alert.visible() && !self.exit_prompt.visible() {
             // the question owns the pointer while it is up; nothing under it is a target
             self.record_stops(f, view);
         }
         self.plaintext_alert.draw(f, self.entry);
+        self.exit_prompt.draw(f, self.entry);
     }
 
     /// **The shelf fade of THIS frame** (owner's board CW-13 v2): the hero photograph darkened across
@@ -3883,7 +3901,7 @@ impl LogicalState for HomeScreen {
             // focus decision reads it, and it is not hashed (the way `status_ms` is not).
             hold_hint: _,
             // Wall-clock airing phase stamp of the Live TV row: invalidation tracker only.
-            live_clock_stamp: _, preview_art: _, header_item: _, header_in_deck: _, play_return: _, preview_fade: _ } = self;
+            live_clock_stamp: _, preview_art: _, header_item: _, header_in_deck: _, play_return: _, preview_fade: _, exit_prompt: _, exit_return: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -3939,6 +3957,9 @@ impl LogicalState for HomeScreen {
 
 impl<H: HomeLike> Focusable<H> for HomeScreen {
     fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+        if self.exit_prompt.groups(out, cx.measure) {
+            return;
+        }
         if self.plaintext_alert.groups(out) {
             return;
         }
@@ -4015,6 +4036,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
+        if let Some(answer) = self.exit_prompt.group_of(*key) {
+            return answer;
+        }
         if let Some(answer) = self.plaintext_alert.group_of(*key) {
             return answer;
         }
@@ -4026,6 +4050,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
+        if let Some(step) = self.exit_prompt.neighbour(key, dir) {
+            return step;
+        }
         if let Some(step) = self.plaintext_alert.neighbour(key, dir) {
             return step;
         }
@@ -4070,6 +4097,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
+        if let Some(placed) = self.exit_prompt.place(*key, cx.measure) {
+            return placed;
+        }
         if let Some(placed) = self.plaintext_alert.place(*key) {
             return placed;
         }
@@ -4155,6 +4185,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
+        if let Some(key) = self.exit_prompt.reconcile(want) {
+            return key;
+        }
         if let Some(key) = self.plaintext_alert.reconcile(want) {
             return key;
         }
@@ -4204,6 +4237,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn seat(&self, group: GroupId, from: Placed, _cx: &Cx<'_, H>) -> FocusKey<u32> {
+        if let Some(key) = self.exit_prompt.seat(group, self.entry) {
+            return key;
+        }
         if let Some(key) = self.plaintext_alert.seat(group, self.entry) {
             return key;
         }
@@ -4293,6 +4329,10 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     /// Every element of group `g` in index order: the hero's controls in ROW order, a shelf's cards
     /// (the window, placeholders included), a linked heading's one element, the alert's answers.
     fn a11y_elems(&self, g: GroupId, cx: &Cx<'_, H>, out: &mut Vec<u32>) {
+        if self.exit_prompt.is_open() {
+            EXIT_ANSWERS.elems(g, out);
+            return;
+        }
         if self.plaintext_alert.a11y_elems(g, out) {
             return;
         }
@@ -4310,6 +4350,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     /// heading), and the projection of that candidate must answer the same path, so the two cannot
     /// disagree about what exists.
     fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, H>) -> Option<u32> {
+        if self.exit_prompt.is_open() {
+            return EXIT_ANSWERS.find(path);
+        }
         if let Some(found) = self.plaintext_alert.a11y_find(path) {
             return found;
         }
@@ -4422,6 +4465,9 @@ impl HomeScreen {
     /// not loaded while the press on the engine's focused element would land on another).
     fn element_a11y<H: HomeLike>(&self, key: &u32, cx: &Cx<'_, H>) -> Option<A11y<'_>> {
         // while the question is open its answers are the page's only elements
+        if self.exit_prompt.is_open() {
+            return EXIT_ANSWERS.a11y(*key);
+        }
         if let Some(answer) = self.plaintext_alert.a11y(*key) {
             return answer;
         }
@@ -4539,6 +4585,25 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
         let pressed = crate::registry::moved(&mut self.deck_press, inputs.preference::<plx_plex::plex::session::DeckPressPref>());
         if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed {
             fx.invalidate(Provenance::Nav);
+        }
+        match self.exit_prompt.step(ev, cx) {
+            PromptStep::Pass => {}
+            PromptStep::Done(handled) => return handled,
+            PromptStep::Answer(true) => {
+                fx.push(Fx::App(AppFx::Loop(LoopReq::ExitApp)));
+                return Handled::Yes;
+            }
+            PromptStep::Answer(false) => {
+                if let Some(elem) = self.exit_return.take() {
+                    self.reseat(
+                        FocusTarget::Elem(FocusKey { entry: self.entry, elem }),
+                        cx,
+                        fx,
+                    );
+                }
+                fx.invalidate(Provenance::Input);
+                return Handled::Yes;
+            }
         }
         match self.plaintext_alert.step(ev, cx) {
             AlertStep::Pass => {}
@@ -4841,14 +4906,21 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
             ScreenEvent::Input(InputEvent {
                 kind:
                     InputKind::Key {
-                        key: Key::Back,
+                        key,
+                        wcode,
                         edge: Edge::Down,
                         ..
                     },
                 ..
-            }) => {
-                // No hero page to fold back to: Back on Home is Back at the root.
-                fx.push(Fx::App(AppFx::Loop(LoopReq::BackAtRoot)));
+            }) if *key == Key::Back || (*key == Key::Other && *wcode == WCODE_EXIT) => {
+                // Back at Home's root (and EXIT) asks before leaving:
+                // "Thoát ứng dụng?" Hủy / Thoát, seated on Hủy.
+                self.exit_return = cx.focus.current
+                    .filter(|k| k.entry == self.entry)
+                    .map(|k| k.elem);
+                self.exit_prompt.open_paragraphs(c"Thoát ứng dụng?", Vec::new());
+                self.reseat(FocusTarget::ContainerGroup(EXIT_GROUP), cx, fx);
+                fx.invalidate(Provenance::Input);
                 Handled::Yes
             }
             _ => Handled::No,
@@ -5828,7 +5900,7 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
         return;
     }
     let (stack, line) = hero_ladder(hero);
-    HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), hero_title(hero), LogoRung::Hero)
+    HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), &hero_title(hero), LogoRung::Hero)
         .draw(p, hero_title_band(&stack), measure);
     let Some(block) = stack.block else { return };
     let synopsis = hero_synopsis_text(hero, &line);
@@ -5860,9 +5932,19 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     }
 }
 
-/// The title Home's hero shows: an episode's SHOW (the clearLogo is the show's), else the item's own.
-fn hero_title(hero: &PmsMovie) -> &str {
-    if hero.kind == 3 && !hero.show_title.is_empty() { &hero.show_title } else { &hero.title }
+/// The title Home's hero shows: an episode's SHOW (the clearLogo is the show's), a season's
+/// show plus its own name ("Phàm Nhân · Season 1" — a bare "Season 1" names nothing), else
+/// the item's own.
+fn hero_title(hero: &PmsMovie) -> Cow<'_, str> {
+    if hero.kind == 3 && !hero.show_title.is_empty() {
+        Cow::Borrowed(&hero.show_title)
+    } else if hero.kind == plx_data::pms::KIND_SEASON && !hero.show_title.is_empty()
+        && !hero.title.is_empty() && hero.title.trim() != hero.show_title.trim()
+    {
+        Cow::Owned(format!("{} · {}", hero.show_title.trim(), hero.title.trim()))
+    } else {
+        Cow::Borrowed(&hero.title)
+    }
 }
 
 /// The hero info block's FIXED height: the metadata line, the tech-badge row and

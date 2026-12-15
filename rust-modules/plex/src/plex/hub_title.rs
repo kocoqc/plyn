@@ -97,6 +97,15 @@ fn recently_added_whole_server_type(hub_identifier: &str) -> Option<fn() -> &'st
 /// The one hub-title override, for both [`Scope`]s — see the enum's doc for what each variant's
 /// payload means and why only [`Scope::Home`] carries one.
 pub fn localized_hub_title(scope: Scope<'_>, hub_identifier: &str, pms_title: &str) -> String {
+    // Owner's Home (2026-12-16): the TV Recently Added row is exactly
+    // "Mới thêm" — no Vietnamese locale ships to localize it through.
+    if matches!(scope, Scope::Home { .. })
+        && (hub_identifier == "home.television.recent"
+            || hub_identifier.starts_with("tv.recentlyadded.")
+            || hub_identifier.starts_with("show.recentlyadded."))
+    {
+        return "Mới thêm".to_string();
+    }
     if is_recently_added_hub(hub_identifier) {
         match scope {
             Scope::Section => {
@@ -126,5 +135,34 @@ pub fn localized_hub_title(scope: Scope<'_>, hub_identifier: &str, pms_title: &s
         (Scope::Home { .. }, "home.ondeck" | "home.onDeck") => msg::browse_home_hub_on_deck().to_string(),
         (Scope::Home { .. }, "home.playlists") => msg::browse_home_hub_recent_playlists().to_string(),
         _ => pms_title.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tv_recently_added_row_on_home_is_moi_them() {
+        for id in ["home.television.recent", "tv.recentlyadded.1", "show.recentlyadded.2"] {
+            assert_eq!(
+                localized_hub_title(
+                    Scope::Home { library: "TV Shows", identifier_is_unique: true },
+                    id,
+                    "Recently Added TV",
+                ),
+                "Mới thêm",
+                "{id}",
+            );
+        }
+        // Movies keep their localized title.
+        assert_ne!(
+            localized_hub_title(
+                Scope::Home { library: "Movies", identifier_is_unique: true },
+                "home.movies.recent",
+                "Recently Added Movies",
+            ),
+            "Mới thêm",
+        );
     }
 }

@@ -2658,9 +2658,9 @@ fn representative_episode(
 /// fail Home. Continue Watching cards are considered first: that row
 /// heads Home.
 fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBuild) {
-    // (rk, kind, wants episode format facts, wants own-record facts)
-    let mut wanted: Vec<(String, c_int, bool, bool)> = Vec::new();
-    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int, bool, bool)>| {
+    // (rk, kind, wants episode format facts, wants own-record facts, parent show rk)
+    let mut wanted: Vec<(String, c_int, bool, bool, String)> = Vec::new();
+    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int, bool, bool, String)>| {
         let container = matches!(item.kind, KIND_SHOW | KIND_SEASON) && !item.rk.is_empty();
         let episode_facts = container && item.vcodec.is_empty();
         let own_facts = needs_language_enrich(item) || needs_rating_enrich(item)
@@ -2668,7 +2668,7 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
         if (episode_facts || own_facts)
             && !wanted.iter().any(|(rk, ..)| rk == &item.rk)
         {
-            wanted.push((item.rk.clone(), item.kind, episode_facts, own_facts));
+            wanted.push((item.rk.clone(), item.kind, episode_facts, own_facts, item.show_rk.clone()));
         }
     };
     for item in &build.cw { consider(&item.m, &mut wanted); }
@@ -2676,9 +2676,14 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     // past the preview, a reloaded lane and deck-page reads all arrive
     // as bare listing rows that never passed through `build.cw`.
     for item in &build.lane.rows { consider(&item.m, &mut wanted); }
-    for shelf in &build.shelves {
-        // Only the cards a row can show; paging reads enrich their own.
-        for item in shelf.items.iter().take(MAX_SHELF_ITEMS) { consider(item, &mut wanted); }
+    // Round-robin by column across shelves: row-by-row order let the
+    // cap below be spent on the top rows, leaving lower rows (Recently
+    // Added TV) bare of description/tech badges. Every row's first
+    // cards are considered before any row's last.
+    for col in 0..MAX_SHELF_ITEMS {
+        for shelf in &build.shelves {
+            if let Some(item) = shelf.items.get(col) { consider(item, &mut wanted); }
+        }
     }
     if wanted.is_empty() { return; }
     // Every Home row, not just the first ones: a 96 cap left lower
@@ -2686,16 +2691,33 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     wanted.truncate(384);
     let facts: std::collections::HashMap<String, PmsMovie> = std::thread::scope(|scope| {
         let lanes: Vec<_> = wanted.chunks(8).map(|chunk| {
-            let chunk: Vec<(String, c_int, bool, bool)> = chunk.to_vec();
+            let chunk: Vec<(String, c_int, bool, bool, String)> = chunk.to_vec();
             plx_base::task::beside(scope, "hubs-card-facts", move || {
-                chunk.iter().filter_map(|(rk, kind, episode_facts, own_facts)| {
+                chunk.iter().filter_map(|(rk, kind, episode_facts, own_facts, show_rk)| {
                     if matches!(*kind, KIND_SHOW | KIND_SEASON) {
                         let own = own_facts.then(|| c.metadata_background(rk)).flatten();
                         let ratings = own.as_ref()
                             .map(|m| crate::metadata::ratings_array(m))
                             .unwrap_or_default();
-                        let own_summary = own.as_ref()
+                        let mut ratings = ratings;
+                        let mut own_summary = own.as_ref()
                             .map(|m| m.summary.clone()).unwrap_or_default();
+                        // A season's own record often carries no summary
+                        // (or scores) at all — the header stood at
+                        // "Season 1" alone. The parent show's are the
+                        // description the viewer needs.
+                        if *kind == KIND_SEASON && !show_rk.is_empty()
+                            && (own_summary.trim().is_empty() || ratings.is_empty())
+                        {
+                            if let Some(show) = c.metadata_background(show_rk) {
+                                if own_summary.trim().is_empty() {
+                                    own_summary = show.summary.clone();
+                                }
+                                if ratings.is_empty() {
+                                    ratings = crate::metadata::ratings_array(&show);
+                                }
+                            }
+                        }
                         let episode = episode_facts
                             .then(|| representative_episode(c, *kind, rk, own))
                             .flatten();

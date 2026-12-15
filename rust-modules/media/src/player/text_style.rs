@@ -8,7 +8,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-use plx_plex::plex::session::{SubtitleFont, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitleForceBottom, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -545,12 +545,16 @@ pub struct TextStyle {
     pub outline_tone: SubtitleOutlineTone,
     /// The viewer's outline thickness pick: the header's `Outline` width.
     pub outline_width: SubtitleOutlineWidth,
+    /// The viewer's force-to-bottom pick: the header's middle/top styles become bottom ones
+    /// (`text_ass::header`), so a cue converted for the top row draws on the bottom row without
+    /// reconverting it, and toggling the pick restyles the track in place.
+    pub force_bottom: bool,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
         Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter,
-            outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT }
+            outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT, force_bottom: false }
     }
 }
 
@@ -586,6 +590,7 @@ impl TextStyle {
             font: drawn_font(crate::route::subtitle_font(), system_face_letters()),
             outline_tone: crate::route::subtitle_outline_tone(),
             outline_width: crate::route::subtitle_outline_width(),
+            force_bottom: crate::route::subtitle_force_bottom() == SubtitleForceBottom::On,
         }
     }
 
@@ -600,7 +605,8 @@ impl TextStyle {
         generation = generation * SubtitleTone::LADDER.len() as u32 + self.tone.index() as u32;
         generation = generation * SubtitleFont::LADDER.len() as u32 + self.font.index() as u32;
         generation = generation * SubtitleOutlineTone::LADDER.len() as u32 + self.outline_tone.index() as u32;
-        generation * (SubtitleOutlineWidth::MAX_HALVES as u32 + 1) + self.outline_width.halves() as u32
+        generation = generation * (SubtitleOutlineWidth::MAX_HALVES as u32 + 1) + self.outline_width.halves() as u32;
+        generation * 2 + u32::from(self.force_bottom)
     }
 }
 

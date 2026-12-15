@@ -569,11 +569,28 @@ fn render(pieces: &[Piece]) -> String {
 
 // ---- header -----------------------------------------------------------------------------------
 
-/// The numpad alignments the header defines a style for, in order, with the style `MarginV`.
-fn style_margins(style: &TextStyle) -> [(Align, u32); 9] {
+/// The numpad alignments the header defines a style for, in order, with the style `MarginV`:
+/// the style's own alignment (the `Alignment` field its events draw with) and its margin. With
+/// force-to-bottom on, the middle and top styles carry the bottom alignment of their column
+/// (4/7 become 1, 5/8 become 2, 6/9 become 3) at the bottom margin, so a cue the file placed
+/// there — an SRT `{\an8}`, a WebVTT `line:0` — draws on the bottom row. The conversion itself
+/// is pick-independent (a cue keeps its `An8` style), which is what lets toggling the pick
+/// restyle a held track either way with no reconversion.
+fn style_margins(style: &TextStyle) -> [(Align, Align, u32); 9] {
     let bottom = text_style::bottom_margin_v(style.position);
     let top = text_style::TOP_MARGIN_V.round() as u32;
-    [(2, bottom), (1, bottom), (3, bottom), (4, 0), (5, 0), (6, 0), (7, top), (8, top), (9, top)]
+    let placed = |align: Align, margin_v: u32| {
+        if style.force_bottom && align > 3 {
+            (align, (align - 1) % 3 + 1, bottom)
+        } else {
+            (align, align, margin_v)
+        }
+    };
+    [
+        placed(2, bottom), placed(1, bottom), placed(3, bottom),
+        placed(4, 0), placed(5, 0), placed(6, 0),
+        placed(7, top), placed(8, top), placed(9, top),
+    ]
 }
 
 /// `51.49` or `40`: at most two decimals, no trailing zeros.
@@ -597,10 +614,10 @@ pub fn header(style: &TextStyle) -> String {
          BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
          BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
     );
-    for (align, margin_v) in style_margins(style) {
+    for (align, placed, margin_v) in style_margins(style) {
         h.push_str(&format!(
             "Style: {name},{family},{fs},{primary},{primary},{outline},&HFF000000,\
-             {bold},0,0,0,100,100,0,0,1,{outline_width},0,{align},{margin},{margin},{margin_v},-1\n",
+             {bold},0,0,0,100,100,0,0,1,{outline_width},0,{placed},{margin},{margin},{margin_v},-1\n",
             name = style_name(align),
             family = face.family,
             bold = if face.bold { -1 } else { 0 },

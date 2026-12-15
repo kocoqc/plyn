@@ -282,12 +282,14 @@ impl Store {
                 ink.picks = style.into();
                 if let Content::Embedded { header, events, fonts } = &source.content {
                     let wanted: Arc<[u8]> = super::ass_ink::recolour(&ink.file, style.into()).map_or_else(|| ink.file.clone(), Arc::from);
-                    if *header != wanted {
+                    // A force-to-bottom toggle the header does not show still moves the origin,
+                    // so the renderer re-feeds the packets rewritten (or as written).
+                    if *header != wanted || source.origin.force_bottom() != style.force_bottom {
                         self.revision = self.revision.wrapping_add(1);
                         *source = Arc::new(Source {
                             id: source.id,
                             revision: source.revision.wrapping_add(1),
-                            origin: Origin::Authored,
+                            origin: Origin::Authored { force_bottom: style.force_bottom },
                             content: Content::Embedded { header: wanted, events: events.clone(), fonts: fonts.clone() },
                         });
                     }
@@ -346,7 +348,7 @@ impl Store {
             && headers.iter().all(|(track, registered)| {
                 self.tracks.get(track).is_some_and(|source| match registered {
                     TrackHeader::Authored(bytes) => {
-                        source.origin == Origin::Authored
+                        source.origin.is_authored()
                             && self.authored.get(track).is_some_and(|ink| ink.file.as_ref() == bytes.as_slice())
                     }
                     TrackHeader::Text(dialect) => {
@@ -394,7 +396,7 @@ impl Store {
                     let held = super::ass_ink::recolour(&file, style.into()).map_or_else(|| file.clone(), Arc::from);
                     let takes_colour = super::ass_ink::takes_colour(&file);
                     self.authored.insert(track, AuthoredTrack { file, picks: style.into(), takes_colour });
-                    (Origin::Authored, held, events)
+                    (Origin::Authored { force_bottom: style.force_bottom }, held, events)
                 }
                 TrackHeader::Text(dialect) => {
                     // The header is built for the picks of now, so the generation is the current one
@@ -917,7 +919,7 @@ mod tests {
         let forged = Source {
             id: ass::next_source_id(),
             revision: 0,
-            origin: Origin::Authored,
+            origin: Origin::Authored { force_bottom: false },
             content: Content::Embedded {
                 header: Arc::from(&b"[Script Info]\n"[..]),
                 events: Arc::from([Event {
@@ -1355,7 +1357,7 @@ mod tests {
             vec![],
         );
         let authored = s.selected(0).unwrap();
-        assert_eq!(authored.origin, Origin::Authored);
+        assert!(authored.origin.is_authored());
         let text = s.selected(1).unwrap();
         assert!(text.origin.is_text());
         let Content::Embedded { header, events, .. } = &text.content else { panic!() };
@@ -1376,7 +1378,7 @@ mod tests {
         s.push(generation, 0, event("authored", 1000), 0);
         s.push_text(generation, 1, 1000, 2000, "text", 0);
         s.seek(generation);
-        assert_eq!(s.selected(0).unwrap().origin, Origin::Authored);
+        assert!(s.selected(0).unwrap().origin.is_authored());
         let text = s.selected(1).unwrap();
         assert!(text.origin.is_text());
         let Content::Embedded { events, .. } = &text.content else { panic!() };
@@ -1441,7 +1443,7 @@ mod tests {
         s.push_text(generation, 0, 1000, 2000, "cue", 0);
         s.begin("fixture", vec![(0, TrackHeader::Authored(b"header".to_vec()))], vec![]);
         assert_eq!(held(&mut s), 0, "a text track registered as authored is not the same file");
-        assert_eq!(s.selected(0).unwrap().origin, Origin::Authored);
+        assert!(s.selected(0).unwrap().origin.is_authored());
         assert!(s.text.is_empty(), "and the dialect is forgotten with it");
         let generation = s.generation;
         s.push(generation, 0, event("cue", 1000), 0);
@@ -1782,9 +1784,11 @@ mod tests {
         let g = s.begin_styled("f", vec![(0, TrackHeader::Authored(file.clone()))], vec![], white);
         s.push(g, 0, event("hello", 1000), 0);
         let before = s.selected_styled(0, white).unwrap();
-        assert_eq!((before.origin, header_of(&before)), (Origin::Authored, file.clone()), "white is the file's own ink: nothing is rewritten");
+        assert!(before.origin.is_authored());
+        assert_eq!(header_of(&before), file.clone(), "white is the file's own ink: nothing is rewritten");
         let after = s.selected_styled(0, yellow).unwrap();
-        assert_eq!((after.id, after.origin), (before.id, Origin::Authored), "authored geometry, same identity");
+        assert_eq!(after.id, before.id, "authored geometry, same identity");
+        assert!(after.origin.is_authored());
         assert_eq!(after.revision, before.revision.wrapping_add(1), "one bump for the new pick");
         assert_eq!(header_of(&after), super::super::ass_ink::recolour(&file, yellow.into()).unwrap());
         assert!(Arc::ptr_eq(&after, &s.selected_styled(0, yellow).unwrap()), "once only");

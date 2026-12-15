@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePosition,
+    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitleForceBottom, SubtitleForceBottomPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleOutlineTone = 0);
+packed_by_index!(SubtitleForceBottom = 0, DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleOutlineTone = 0);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
@@ -320,6 +320,10 @@ live_cell!(
     pub(super) SUBTITLE_OUTLINE_WIDTH: SubtitleOutlineWidth, "subtitle outline width preference"
 );
 live_cell!(
+    /// Whether every subtitle cue is forced to the bottom row, signs included.
+    pub(super) SUBTITLE_FORCE_BOTTOM: SubtitleForceBottom, "subtitle force-bottom preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's vertical placement. Only the plain-text caption draw
     /// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement.
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
@@ -414,6 +418,7 @@ live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
 live_setting!(SubtitleOutlineTonePref, SUBTITLE_OUTLINE_TONE, "subtitle outline colour");
 live_setting!(SubtitleOutlineWidthPref, SUBTITLE_OUTLINE_WIDTH, "subtitle outline width");
+live_setting!(SubtitleForceBottomPref, SUBTITLE_FORCE_BOTTOM, "subtitle force bottom");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -482,6 +487,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleFontPref>(),
     LiveRow::of::<SubtitleOutlineTonePref>(),
     LiveRow::of::<SubtitleOutlineWidthPref>(),
+    LiveRow::of::<SubtitleForceBottomPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -940,6 +946,7 @@ choices! {
     SubtitleFont => SubtitleFontPref,
     SubtitleOutlineTone => SubtitleOutlineTonePref,
     SubtitleOutlineWidth => SubtitleOutlineWidthPref,
+    SubtitleForceBottom => SubtitleForceBottomPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1130,6 +1137,13 @@ pub fn restore_subtitle_outline_width(width: SubtitleOutlineWidth) { restore_liv
 /// [`select_subtitle_size`] for the caption outline's thickness.
 pub fn select_subtitle_outline_width(width: SubtitleOutlineWidth, reply: Option<Sender<bool>>) {
     choose::<SubtitleOutlineWidthPref>(width, How::Optimistic(reply));
+}
+
+pub fn subtitle_force_bottom() -> SubtitleForceBottom { SubtitleForceBottomPref::live() }
+pub fn restore_subtitle_force_bottom(force: SubtitleForceBottom) { restore_live::<SubtitleForceBottomPref>(force) }
+/// [`select_subtitle_size`] for forcing subtitles to the bottom.
+pub fn select_subtitle_force_bottom(force: SubtitleForceBottom, reply: Option<Sender<bool>>) {
+    choose::<SubtitleForceBottomPref>(force, How::Optimistic(reply));
 }
 
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }

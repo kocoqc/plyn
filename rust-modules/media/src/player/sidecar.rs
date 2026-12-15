@@ -491,12 +491,13 @@ fn publish_recolour(content: &mut Content, id: u64, picks: super::ass_ink::Picks
     ink.restyling = false;
     ink.picks = picks;
     let super::ass::Content::Script { bytes, fonts } = &content.source.content else { return };
-    if Arc::ptr_eq(bytes, &wanted) {
+    if Arc::ptr_eq(bytes, &wanted) && content.source.origin.force_bottom() == picks.force_bottom {
         return;
     }
     content.source = Arc::new(super::ass::Source {
         id, revision: content.source.revision.wrapping_add(1),
-        origin: content.source.origin, content: super::ass::Content::Script { bytes: wanted, fonts: fonts.clone() },
+        origin: super::ass::Origin::Authored { force_bottom: picks.force_bottom },
+        content: super::ass::Content::Script { bytes: wanted, fonts: fonts.clone() },
     });
 }
 
@@ -534,7 +535,7 @@ fn decode(bytes: Vec<u8>, codec: &str) -> Result<Content, Failure> {
         let held = super::ass_ink::recolour(&file, picks).map_or_else(|| file.clone(), Arc::from);
         return Ok(Content {
             source: Arc::new(super::ass::Source {
-                id: super::ass::next_source_id(), revision: 1, origin: super::ass::Origin::Authored,
+                id: super::ass::next_source_id(), revision: 1, origin: super::ass::Origin::Authored { force_bottom: picks.force_bottom },
                 content: super::ass::Content::Script { bytes: held, fonts: Arc::from([]) },
             }),
             font_generation: None,
@@ -650,7 +651,7 @@ mod tests {
             |_, _, _| Some(STYLED_SCRIPT.to_vec()));
         finish_download();
         let first = ass_source(false).expect("native script available");
-        assert_eq!(first.origin, Origin::Authored, "an authored script keeps its own look");
+        assert!(first.origin.is_authored(), "an authored script keeps its own look");
         assert!(ass_source(true).is_none(), "a server burn silences the native script");
         for _seek in 0..3 {
             assert_eq!(notice(), None, "a script has no notice");
@@ -925,7 +926,7 @@ mod tests {
         for codec in ["ass", "SSA"] {
             let content = decode(script.to_vec(), codec).unwrap();
             assert_eq!(script_bytes(&content).as_ref(), script);
-            assert_eq!(content.source.origin, Origin::Authored);
+            assert!(content.source.origin.is_authored());
             assert!(content.text.is_none(), "an authored script is never restyled");
         }
         assert!(decode(b"1\n00:00:01,000 --> 00:00:03,000\nSIGN\n".to_vec(), "ass").is_err(),
@@ -956,14 +957,15 @@ mod tests {
         let white = TextStyle { tone: SubtitleTone::White, ..TextStyle::current() };
         let yellow = TextStyle { tone: SubtitleTone::Yellow, ..white };
         let before = ass_source_styled(false, white).unwrap();
-        assert_eq!(before.origin, Origin::Authored);
+        assert!(before.origin.is_authored());
         let ass::Content::Script { bytes, .. } = &before.content else { panic!() };
         assert_eq!(bytes.as_ref(), file.as_slice(), "white is the file's own ink");
         let during = ass_source_styled(false, yellow).unwrap();
         assert!(Arc::ptr_eq(&before, &during), "the old look is still up when the pick lands: nothing was built inline");
         finish_restyle();
         let after = ass_source_styled(false, yellow).unwrap();
-        assert_eq!((after.id, after.revision, after.origin), (before.id, before.revision.wrapping_add(1), Origin::Authored));
+        assert_eq!((after.id, after.revision), (before.id, before.revision.wrapping_add(1)));
+        assert!(after.origin.is_authored());
         let ass::Content::Script { bytes, .. } = &after.content else { panic!() };
         assert_eq!(bytes.as_ref(), super::super::ass_ink::recolour(&file, yellow.into()).unwrap().as_slice());
         assert!(Arc::ptr_eq(&after, &ass_source_styled(false, yellow).unwrap()), "once only");

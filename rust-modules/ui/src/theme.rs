@@ -1485,6 +1485,12 @@ pub const ART_BACKDROP_DIM: f32 = 0.55;
 /// translucent dark ground ([`POSTER_BADGE_BG`]).
 pub const GOLD_BADGE_BORDER: [f32; 4] = [0xd4 as f32 / 255.0, 0xa0 as f32 / 255.0, 0x17 as f32 / 255.0, 1.0];
 pub const GOLD_BADGE_TEXT: [f32; 4] = [0xf5 as f32 / 255.0, 0xc5 as f32 / 255.0, 0x18 as f32 / 255.0, 1.0];
+/// Dark ink on the yellow IMDb badge ground ([`GOLD_BADGE_TEXT`] as the fill).
+pub const IMDB_BADGE_INK: [f32; 4] = [0x1a as f32 / 255.0, 0x14 as f32 / 255.0, 0x05 as f32 / 255.0, 1.0];
+/// The TMDB badge gradient (owner's choice #1): `#01b4e4` → `#90cea1`, dark navy ink.
+pub const TMDB_BADGE_TOP: [f32; 4] = [0x01 as f32 / 255.0, 0xb4 as f32 / 255.0, 0xe4 as f32 / 255.0, 1.0];
+pub const TMDB_BADGE_BOT: [f32; 4] = [0x90 as f32 / 255.0, 0xce as f32 / 255.0, 0xa1 as f32 / 255.0, 1.0];
+pub const TMDB_BADGE_INK: [f32; 4] = [0x0d as f32 / 255.0, 0x25 as f32 / 255.0, 0x3f as f32 / 255.0, 1.0];
 /// Tech-badge outline colours (Home info header): BluRay blue, Dolby Vision orange,
 /// codec green, audio grey, language red/green.
 pub const TECH_BLUE: [f32; 4] = [0x3b as f32 / 255.0, 0x82 as f32 / 255.0, 0xf6 as f32 / 255.0, 1.0];

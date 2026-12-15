@@ -2721,8 +2721,9 @@ impl HomeScreen {
     /// covers the shelves resting above the focused one. Cards with no score the server
     /// sent draw nothing.
     fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter, focused_only: bool) {
-        const PILL_H: f32 = 46.0;
-        const PILL_PAD: f32 = 14.0;
+        // Owner's reference proportions: pill 62x25, gap 6, radius 6, tight frame.
+        const PILL_H: f32 = 25.0;
+        const PILL_W: f32 = 62.0;
         const PILL_GAP: f32 = 6.0;
         const INSET: f32 = 6.0;
         let focused_row = self.focused_grid(self.visible_focus(f.focus.current))
@@ -2748,51 +2749,81 @@ impl HomeScreen {
                 }
                 // The group stands CENTRED on the poster's foot; a pill that would run
                 // past the poster's edge drops off the end rather than shrinking.
-                const MARK_D: f32 = 28.0;
-                const MARK_GAP: f32 = 6.0;
+                const MARK_D: f32 = 14.0;
+                const MARK_GAP: f32 = 4.0;
+                const VALUE_SIZE: i32 = 12;
+                // Every pill the SAME width (owner, 2026-12-15) — the widest
+                // content sets it, shorter contents centre inside; a group that
+                // would run past the poster's edge drops pills off the end.
                 let mut cells: Vec<(Option<plx_data::metadata::RatingArt>, std::ffi::CString, f32)> = Vec::new();
-                let mut total = 0.0;
                 for (art, badge) in &badges {
                     let Ok(text) = std::ffi::CString::new(badge.as_str()) else { continue };
-                    let mark_w = if art.is_some_and(|a| a == plx_data::metadata::RatingArt::Imdb
-                        || !super::registry::captions::rating_mark(a).is_empty()) {
-                        MARK_D + MARK_GAP
-                    } else { 0.0 };
-                    let w = mark_w + f.measure.width(&text, theme::size::LABEL, true) + PILL_PAD * 2.0;
-                    let next = if cells.is_empty() { w } else { total + PILL_GAP + w };
-                    if next > r.w - INSET * 2.0 {
-                        break;
-                    }
-                    total = next;
-                    cells.push((*art, text, w));
+                    let mark_w = match art {
+                        Some(plx_data::metadata::RatingArt::Imdb) =>
+                            plx_ui::widgets::imdb_badge_w(MARK_D, f.measure) + MARK_GAP,
+                        Some(plx_data::metadata::RatingArt::Tmdb) =>
+                            plx_ui::widgets::tmdb_badge_w(MARK_D, f.measure) + MARK_GAP,
+                        Some(a) if !super::registry::captions::rating_mark(*a).is_empty() =>
+                            MARK_D + MARK_GAP,
+                        _ => 0.0,
+                    };
+                    let content_w = mark_w + f.measure.width(&text, VALUE_SIZE, true);
+                    cells.push((*art, text, content_w));
                 }
+                cells.truncate(3); // at most three pills per poster (owner, 2026-12-15)
+                let avail = r.w - INSET * 2.0;
+                let pill_w = PILL_W;
+                while cells.len() > 1
+                    && pill_w * cells.len() as f32 + PILL_GAP * (cells.len() - 1) as f32 > avail {
+                    cells.pop();
+                }
+                if pill_w > avail {
+                    continue;
+                }
+                // Clustered centre group with small gaps (owner locked, 2026-12-15).
+                let gap = 5.0;
+                let total = pill_w * cells.len() as f32
+                    + gap * cells.len().saturating_sub(1) as f32;
                 let mut x = r.x + (r.w - total) * 0.5;
                 let y = r.y + r.h - INSET - PILL_H;
-                for (art, text, w) in &cells {
+                for (art, text, content_w) in &cells {
+                    let w = &pill_w;
                     let pill = Rect::new(x, y, *w, PILL_H);
-                    p.rrect(pill, PILL_H * 0.5, PILL_H * 0.5, theme::POSTER_BADGE_BG);
-                    p.rring(pill, PILL_H * 0.5, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
-                    let mut text_x = x + PILL_PAD;
+                    p.rrect(pill, 6.0, 6.0, theme::POSTER_BADGE_BG);
+                    p.rring(pill, 6.0, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
+                    let mut text_x = x + (pill_w - content_w) * 0.5;
                     if let Some(art) = art {
-                        if *art == plx_data::metadata::RatingArt::Imdb {
-                            // IMDb has no verdict mark; the star is its pill's icon.
-                            plx_ui::icons::draw(p, Icon::Star,
-                                Rect::new(text_x, y + (PILL_H - MARK_D) * 0.5, MARK_D, MARK_D),
-                                theme::RATING_CERTIFIED);
-                            text_x += MARK_D + MARK_GAP;
-                        }
-                        for (mask, tint) in super::registry::captions::rating_mark(*art) {
-                            plx_ui::icons::draw(p, *mask,
-                                Rect::new(text_x, y + (PILL_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
-                        }
-                        if !super::registry::captions::rating_mark(*art).is_empty() {
-                            text_x += MARK_D + MARK_GAP;
+                        // The owner's mockup: [IMDb yellow badge] 8.3 | [gold-circle m]
+                        // 88% | [tomato] 94%.
+                        use plx_data::metadata::RatingArt as A;
+                        match art {
+                            A::Imdb => {
+                                text_x += plx_ui::widgets::imdb_badge(
+                                    p, text_x, y + PILL_H * 0.5, MARK_D, f.measure) + MARK_GAP;
+                            }
+                            A::Tmdb => {
+                                text_x += plx_ui::widgets::tmdb_badge(
+                                    p, text_x, y + PILL_H * 0.5, MARK_D, f.measure) + MARK_GAP;
+                            }
+                            A::PopcornUpright | A::PopcornSpilled => {
+                                plx_ui::widgets::audience_mark(p, text_x, y + PILL_H * 0.5, MARK_D);
+                                text_x += MARK_D + MARK_GAP;
+                            }
+                            _ => {
+                                for (mask, tint) in super::registry::captions::rating_mark(*art) {
+                                    plx_ui::icons::draw(p, *mask,
+                                        Rect::new(text_x, y + (PILL_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
+                                }
+                                if !super::registry::captions::rating_mark(*art).is_empty() {
+                                    text_x += MARK_D + MARK_GAP;
+                                }
+                            }
                         }
                     }
-                    plx_ui::label::Label::new(text.as_ptr(), theme::size::LABEL, theme::TEXT_PRIMARY)
+                    plx_ui::label::Label::new(text.as_ptr(), VALUE_SIZE, theme::TEXT_PRIMARY)
                         .bold()
-                        .draw(p, Rect::new(text_x, y, w - (text_x - x) - PILL_PAD, PILL_H));
-                    x += w + PILL_GAP;
+                        .draw(p, Rect::new(text_x, y, x + pill_w - text_x, PILL_H));
+                    x += pill_w + gap;
                 }
             }
         }
@@ -5001,7 +5032,7 @@ fn tech_badges(item: &PmsMovie) -> Vec<TechBadge> {
 
 /// Draw the tech pills from `x` at row top `y`; returns the x after the last pill.
 /// Coloured 2px outline, translucent dark ground, white bold text (gold for 4K),
-/// rounded ~9px; two-line badges stack their lines small.
+/// rounded ~10px; two-line badges stack their lines small.
 fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &dyn Measure) -> f32 {
     let mut x = x;
     for badge in badges {
@@ -5015,8 +5046,8 @@ fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &
             break;
         }
         let pill = Rect::new(x, y, w, RATING_ROW_H);
-        p.rrect(pill, 9.0, 9.0, theme::POSTER_BADGE_BG);
-        p.rring(pill, 9.0, 2.0, badge.colour);
+        p.rrect(pill, 10.0, 10.0, theme::POSTER_BADGE_BG);
+        p.rring(pill, 10.0, 2.0, badge.colour);
         let mut text_x = x + theme::space::MD;
         if badge.speaker {
             plx_ui::icons::draw(p, Icon::Audio,
@@ -5037,32 +5068,79 @@ fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &
     if badges.is_empty() { x } else { x + theme::space::SM }
 }
 
-/// Draw provider score cells (coloured mark + bold score) from `x` at row top `y`.
+/// Draw provider score pills (coloured mark + bold score, bordered like the tech
+/// badges) from `x` at row top `y`.
 fn draw_rating_cells(p: Painter, x: f32, y: f32,
     badges: &[(Option<plx_data::metadata::RatingArt>, String)], measure: &dyn Measure) {
-    const MARK_D: f32 = 30.0;
-    let mut x = x;
+    const MARK_D: f32 = 26.0;
+    const PILL_H: f32 = 40.0;
+    const PILL_W: f32 = 80.0;
+    const VALUE_SIZE: i32 = 25;
+    use plx_data::metadata::RatingArt as A;
+    // Every pill the SAME size (owner, 2026-12-15: w:h 2.25), content centred.
+    let mut cells: Vec<(Option<A>, std::ffi::CString, f32, f32)> = Vec::new();
     for (art, label) in badges {
+        let Ok(text) = std::ffi::CString::new(label.as_str()) else { continue };
+        let mark_w = match art {
+            Some(A::Imdb) => plx_ui::widgets::imdb_badge_w(MARK_D, measure) + 4.0,
+            Some(A::Tmdb) => plx_ui::widgets::tmdb_badge_w(MARK_D, measure) + 4.0,
+            Some(a) if !super::registry::captions::rating_mark(*a).is_empty() =>
+                MARK_D + 4.0,
+            _ => 0.0,
+        };
+        let text_w = measure.width(&text, VALUE_SIZE, true);
+        cells.push((*art, text, mark_w + text_w, text_w));
+    }
+    let pill_w = PILL_W;
+    let mut x = x;
+    for (art, text, content_w, text_w) in &cells {
+        if x + pill_w > MARGIN_X + HERO_COL_W {
+            break;
+        }
+        // Bordered pills matching the tech badges beside them (owner photo
+        // 2026-12-15): dark translucent ground, coloured 2px outline, slightly
+        // rounded ~5px.
+        let border = match art {
+            Some(A::Imdb) | Some(A::PopcornUpright | A::PopcornSpilled) => theme::GOLD_BADGE_BORDER,
+            Some(A::TomatoFresh | A::TomatoCertified) => theme::RATING_FRESH,
+            Some(A::TomatoRotten) => theme::RATING_MUTED,
+            Some(A::Tmdb) => theme::TECH_BLUE,
+            None => theme::TECH_GREY,
+        };
+        let pill = Rect::new(x, y + (RATING_ROW_H - PILL_H) * 0.5, pill_w, PILL_H);
+        p.rrect(pill, 10.0, 10.0, theme::POSTER_BADGE_BG);
+        p.rring(pill, 10.0, 2.0, border);
+        let mut cx = x + (pill_w - content_w) * 0.5;
         if let Some(art) = art {
-            if *art == plx_data::metadata::RatingArt::Imdb {
-                plx_ui::icons::draw(p, Icon::Star,
-                    Rect::new(x, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), theme::RATING_CERTIFIED);
-                x += MARK_D + theme::space::XS;
-            }
-            for (mask, tint) in super::registry::captions::rating_mark(*art) {
-                plx_ui::icons::draw(p, *mask,
-                    Rect::new(x, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
-            }
-            if !super::registry::captions::rating_mark(*art).is_empty() {
-                x += MARK_D + theme::space::XS;
+            // Same marks as the poster pills: IMDb yellow badge, TMDB gradient
+            // badge, gold-circle m, tomato.
+            match art {
+                A::Imdb => {
+                    cx += plx_ui::widgets::imdb_badge(
+                        p, cx, y + RATING_ROW_H * 0.5, MARK_D, measure) + 4.0;
+                }
+                A::Tmdb => {
+                    cx += plx_ui::widgets::tmdb_badge(
+                        p, cx, y + RATING_ROW_H * 0.5, MARK_D, measure) + 4.0;
+                }
+                A::PopcornUpright | A::PopcornSpilled => {
+                    plx_ui::widgets::audience_mark(p, cx, y + RATING_ROW_H * 0.5, MARK_D);
+                    cx += MARK_D + 4.0;
+                }
+                _ => {
+                    for (mask, tint) in super::registry::captions::rating_mark(*art) {
+                        plx_ui::icons::draw(p, *mask,
+                            Rect::new(cx, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
+                    }
+                    if !super::registry::captions::rating_mark(*art).is_empty() {
+                        cx += MARK_D + 4.0;
+                    }
+                }
             }
         }
-        if let Ok(text) = std::ffi::CString::new(label.as_str()) {
-            let w = measure.width(&text, theme::size::LABEL, true);
-            plx_ui::label::Label::new(text.as_ptr(), theme::size::LABEL, theme::TEXT_PRIMARY)
-                .bold().draw(p, Rect::new(x, y, w, RATING_ROW_H));
-            x += w + theme::space::LG;
-        }
+        plx_ui::label::Label::new(text.as_ptr(), VALUE_SIZE, theme::TEXT_PRIMARY)
+            .bold().draw(p, Rect::new(cx, y, *text_w, RATING_ROW_H));
+        x += pill_w + theme::space::SM;
     }
 }
 
@@ -5073,7 +5151,7 @@ fn draw_rating_cells(p: Painter, x: f32, y: f32,
 /// (critic tomato, audience popcorn) and TMDB quote percentages. Only scores the server
 /// sent appear: a critic score whose provider image is missing or unknown is not badged
 /// (its units would be a guess), while an audience score with no image still reads as
-/// the audience's own number. IMDb leads, then the tomato, the popcorn, TMDB.
+/// the audience's own number. Priority: IMDb, audience, Rotten Tomatoes, then TMDB.
 fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::RatingArt>, String)> {
     use plx_data::metadata::RatingArt as A;
     use plx_ui::fmt::RatingScale;
@@ -5090,11 +5168,11 @@ fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::Rati
         // verdict glyph, so their name rides in the pill as text.
         let (rank, label) = match art {
             Some(A::Imdb) => (0, plx_ui::fmt::rating_score(RatingScale::OutOfTen, value)),
-            Some(A::TomatoFresh | A::TomatoCertified | A::TomatoRotten) =>
-                (1, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
             Some(A::PopcornUpright | A::PopcornSpilled) =>
+                (1, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            Some(A::TomatoFresh | A::TomatoCertified | A::TomatoRotten) =>
                 (2, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
-            Some(A::Tmdb) => (3, format!("TMDB {}", plx_ui::fmt::rating_score(RatingScale::Percent, value))),
+            Some(A::Tmdb) => (3, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
             None if !critic => (4, format!("Aud {}", plx_ui::fmt::rating_score(RatingScale::OutOfTen, value))),
             None => continue,
         };

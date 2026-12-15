@@ -1186,6 +1186,12 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
             // library drew skeletons for most tiles and OUR films for the few ratingKeys that
             // happen to collide — both servers number from 1, so collisions are the normal case.
             let ArtImage { tex: t, w: tw, h: th, backdrop, .. } = image;
+            if let Some(name) = m.as_ref().filter(|m| m.kind == TileKind::Folder).map(|m| m.title) {
+                // A folder has no artwork and no watch state: its mark and name are the tile,
+                // whatever thumb-shaped field the server sent with the row.
+                crate::collection_tile::draw_folder(p, frame, r, rad, name);
+                return;
+            }
             if let Some(name) = neutral_collection_name(m.as_ref()) {
                 // A collection with no artwork of its own: nothing will ever resolve, so a skeleton
                 // would read as loading forever. It wears its mark and name instead, and no state

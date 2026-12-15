@@ -1633,7 +1633,7 @@ impl RatingArt {
 /// One review score to badge on the detail hero: the artwork the server named, the score as PMS
 /// normalises it (0–10 for every provider — a 91% tomato arrives as 9.1), and whether PMS filed it
 /// as a critic or an audience score.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rating {
     pub art: RatingArt,
@@ -1655,6 +1655,14 @@ pub struct Rating {
 ///
 /// Rows whose artwork cannot be attributed are dropped, as are non-positive scores: PMS omits a
 /// score it does not have, and `de_f64` defaults that to 0.0, so "0.0" means absent, not zero.
+/// The full `Rating[]` array only — empty when the response carried
+/// just the flat pair, so a Home card can tell it still needs enriching
+/// from its own metadata record (hub listings strip the array, losing
+/// e.g. the Rotten Tomatoes tomato behind an IMDb/TMDB flat pair).
+pub(crate) fn ratings_array(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
+    if it.ratings.is_empty() { Vec::new() } else { convert_ratings(it) }
+}
+
 fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
     let mut out: Vec<Rating> = if !it.ratings.is_empty() {
         it.ratings

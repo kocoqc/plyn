@@ -219,6 +219,13 @@ pub struct PmsMovie {
     /// The part's file path names a Blu-ray source (bluray/bdrip/remux…).
     #[serde(default, skip_serializing_if = "is_false")]
     pub bluray: bool,
+    /// The full provider scores (`Rating[]`: IMDb, RT tomato + popcorn,
+    /// TMDB) when the response carried the array. Hub listings strip it,
+    /// leaving only the flat pair in `sort_info`/`audience_rating`, so
+    /// Home cards are enriched from their metadata record
+    /// (`enrich_cards`); empty means "not fetched yet", never "no scores".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratings: Vec<crate::metadata::Rating>,
 }
 
 // Remote derive keeps the field rules in one place while allowing non-inlined trait entry
@@ -737,7 +744,10 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     // A show's, a season's and an episode's listing row carries the same sort facts a movie's does
     // (`lastViewedAt`, `viewCount`, the scores and their providers, an episode's media); a container's
     // episode counts are `leaf_count` / `viewed_leaf_count` above. Only a collection keeps none.
-    if matches!(m.kind, 0 | KIND_SHOW | KIND_SEASON | KIND_EPISODE) { m.sort_info = Some(SortInfo::of(it)); }
+    if matches!(m.kind, 0 | KIND_SHOW | KIND_SEASON | KIND_EPISODE) {
+        m.sort_info = Some(SortInfo::of(it));
+        m.ratings = crate::metadata::ratings_array(it);
+    }
     m.title = clean(&it.title);
     m.year = it.year as c_int;
     m.rating = clean(&it.content_rating);
@@ -2514,18 +2524,25 @@ fn fetch_library_rows(
 
 /// Copy a representative episode's media facts onto its show/season card,
 /// so the Home header can badge the container (4K / codec / channels…)
-/// like a movie. Identity, art and counts stay the container's own.
-fn with_episode_facts(card: &PmsMovie, episode: &PmsMovie) -> PmsMovie {
+/// like a movie, plus the container's OWN provider scores (`full.ratings`,
+/// fetched from the show/season record — never the episode's). Identity,
+/// art and counts stay the container's own. Episode facts only land when
+/// the episode read actually answered (`vcodec` present); a ratings-only
+/// answer must not blank format facts the card already had.
+fn with_episode_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
     let mut out = card.clone();
-    out.video_resolution = episode.video_resolution.clone();
-    out.hdr = episode.hdr;
-    out.dolby_vision = episode.dolby_vision;
-    out.vcodec = episode.vcodec.clone();
-    out.acodec = episode.acodec.clone();
-    out.audio_channels = episode.audio_channels;
-    out.audio_langs = episode.audio_langs.clone();
-    out.sub_langs = episode.sub_langs.clone();
-    out.bluray = episode.bluray;
+    if !full.vcodec.is_empty() {
+        out.video_resolution = full.video_resolution.clone();
+        out.hdr = full.hdr;
+        out.dolby_vision = full.dolby_vision;
+        out.vcodec = full.vcodec.clone();
+        out.acodec = full.acodec.clone();
+        out.audio_channels = full.audio_channels;
+        out.audio_langs = full.audio_langs.clone();
+        out.sub_langs = full.sub_langs.clone();
+        out.bluray = full.bluray;
+    }
+    if out.ratings.is_empty() { out.ratings = full.ratings.clone(); }
     out
 }
 
@@ -2538,27 +2555,40 @@ fn needs_language_enrich(card: &PmsMovie) -> bool {
         && card.audio_langs.is_empty() && card.sub_langs.is_empty()
 }
 
-/// Fill only the language facts a card lacks from its full metadata
-/// record (external/sidecar subtitle streams included — `parse_item`
-/// reads every streamType-3 stream, keyed or embedded alike).
+/// A card whose listing carried no `Rating[]`: hub listings strip the
+/// array, leaving only the flat rating/audience pair, so a film whose
+/// Detail shows IMDb + tomato + popcorn + TMDB badges only two of them
+/// on its Home poster (the tomato is the one that goes missing).
+fn needs_rating_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && card.ratings.is_empty()
+}
+
+/// Fill only the language/score facts a card lacks from its full
+/// metadata record (external/sidecar subtitle streams included —
+/// `parse_item` reads every streamType-3 stream, keyed or embedded
+/// alike; scores are the full `Rating[]` array).
 fn with_language_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
     let mut out = card.clone();
     if out.audio_langs.is_empty() { out.audio_langs = full.audio_langs.clone(); }
     if out.sub_langs.is_empty() { out.sub_langs = full.sub_langs.clone(); }
+    if out.ratings.is_empty() { out.ratings = full.ratings.clone(); }
     out
 }
 
 /// The episode that speaks for a show/season card: a show's next-to-watch
-/// (`includeOnDeck=1` on its background metadata read), else its first
-/// season's first episode; a season's first episode. `None` on any
-/// failure — the card simply keeps no format badges.
-fn representative_episode(c: &plx_plex::plex::Client, kind: c_int, rk: &str)
-    -> Option<plx_plex::plex::Metadata>
-{
+/// (the `OnDeck` on its background metadata read, passed in as `own`
+/// when the caller already fetched it for the show's own scores), else
+/// its first season's first episode; a season's first episode. `None`
+/// on any failure — the card simply keeps no format badges.
+fn representative_episode(
+    c: &plx_plex::plex::Client, kind: c_int, rk: &str,
+    own: Option<plx_plex::plex::Metadata>,
+) -> Option<plx_plex::plex::Metadata> {
     if kind == KIND_SHOW {
-        if let Some(ep) = c.metadata_background(rk)
-            .and_then(|m| m.on_deck).and_then(|hub| hub.metadata)
-        {
+        let own = own.or_else(|| c.metadata_background(rk));
+        if let Some(ep) = own.and_then(|m| m.on_deck).and_then(|hub| hub.metadata) {
             return Some(*ep);
         }
         let season = c.children_paged(rk, 0, 1)?
@@ -2569,25 +2599,30 @@ fn representative_episode(c: &plx_plex::plex::Client, kind: c_int, rk: &str)
     c.children_paged(rk, 0, 1)?.metadata.into_iter().next()
 }
 
-/// **Format/language badges for Home cards** (owner, 2026-12-15):
+/// **Format/language/score badges for Home cards** (owner, 2026-12-15):
 /// TV Shows and Recently Added TV rows hold containers, which carry no
 /// `Media`; hub listings strip `Stream[]`, so movie/episode cards can
 /// carry format facts yet no ENG/VIE language badges (Spider-Man in
-/// Continue Watching). Each unique card that lacks facts is enriched —
-/// containers from their representative episode, movies/episodes from
-/// their own background metadata record (sidecar subtitles included) —
-/// fetched beside the hubs in a few lanes, deduped and capped;
-/// failures leave the card as it was and never fail Home. Continue
-/// Watching cards are considered first: that row heads Home.
+/// Continue Watching); and they strip `Rating[]`, so poster pills miss
+/// providers Detail shows (the RT tomato behind an IMDb/TMDB flat
+/// pair). Each unique card that lacks facts is enriched — containers
+/// from their representative episode plus their own record's scores,
+/// movies/episodes from their own background metadata record (sidecar
+/// subtitles included) — fetched beside the hubs in a few lanes,
+/// deduped and capped; failures leave the card as it was and never
+/// fail Home. Continue Watching cards are considered first: that row
+/// heads Home.
 fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBuild) {
-    let mut wanted: Vec<(String, c_int)> = Vec::new();
-    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int)>| {
-        let container = matches!(item.kind, KIND_SHOW | KIND_SEASON)
-            && item.vcodec.is_empty() && !item.rk.is_empty();
-        if (container || needs_language_enrich(item))
-            && !wanted.iter().any(|(rk, _)| rk == &item.rk)
+    // (rk, kind, wants episode format facts, wants own-record facts)
+    let mut wanted: Vec<(String, c_int, bool, bool)> = Vec::new();
+    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int, bool, bool)>| {
+        let container = matches!(item.kind, KIND_SHOW | KIND_SEASON) && !item.rk.is_empty();
+        let episode_facts = container && item.vcodec.is_empty();
+        let own_facts = needs_language_enrich(item) || needs_rating_enrich(item);
+        if (episode_facts || own_facts)
+            && !wanted.iter().any(|(rk, ..)| rk == &item.rk)
         {
-            wanted.push((item.rk.clone(), item.kind));
+            wanted.push((item.rk.clone(), item.kind, episode_facts, own_facts));
         }
     };
     for item in &build.cw { consider(&item.m, &mut wanted); }
@@ -2598,15 +2633,28 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     wanted.truncate(96);
     let facts: std::collections::HashMap<String, PmsMovie> = std::thread::scope(|scope| {
         let lanes: Vec<_> = wanted.chunks(8).map(|chunk| {
-            let chunk: Vec<(String, c_int)> = chunk.to_vec();
+            let chunk: Vec<(String, c_int, bool, bool)> = chunk.to_vec();
             plx_base::task::beside(scope, "hubs-card-facts", move || {
-                chunk.iter().filter_map(|(rk, kind)| {
-                    let record = if matches!(*kind, KIND_SHOW | KIND_SEASON) {
-                        representative_episode(c, *kind, rk)
+                chunk.iter().filter_map(|(rk, kind, episode_facts, own_facts)| {
+                    if matches!(*kind, KIND_SHOW | KIND_SEASON) {
+                        let own = own_facts.then(|| c.metadata_background(rk)).flatten();
+                        let ratings = own.as_ref()
+                            .map(|m| crate::metadata::ratings_array(m))
+                            .unwrap_or_default();
+                        let episode = episode_facts
+                            .then(|| representative_episode(c, *kind, rk, own))
+                            .flatten();
+                        if episode.is_none() && ratings.is_empty() { return None; }
+                        let mut facts = episode
+                            .map(|ep| parse_item(&ep, sid))
+                            .unwrap_or_default();
+                        // The container's own scores, never the episode's.
+                        facts.ratings = ratings;
+                        Some((rk.clone(), facts))
                     } else {
                         c.metadata_background(rk)
-                    };
-                    record.map(|ep| (rk.clone(), parse_item(&ep, sid)))
+                            .map(|record| (rk.clone(), parse_item(&record, sid)))
+                    }
                 }).collect::<Vec<_>>()
             })
         }).collect();
@@ -5502,6 +5550,37 @@ mod caption_fact_tests {
         // Containers keep their own representative-episode path.
         let show = row(r#"{"type":"show","ratingKey":"9","title":"S"}"#);
         assert!(!needs_language_enrich(&show));
+    }
+
+    #[test]
+    fn rating_array_enriches_a_card_whose_listing_only_carried_the_flat_pair() {
+        // Hub listing: flat IMDb/TMDB pair, no Rating[] — the tomato
+        // Detail shows is missing from the poster until enrich.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "rating":7.9,"ratingImage":"imdb://image.rating",
+            "audienceRating":8.5,"audienceRatingImage":"themoviedb://image.rating"}"#);
+        assert!(card.ratings.is_empty() && needs_rating_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[
+              {"image":"imdb://image.rating","value":7.9,"type":"audience"},
+              {"image":"rottentomatoes://image.rating.ripe","value":9.0,"type":"critic"},
+              {"image":"rottentomatoes://image.rating.upright","value":9.7,"type":"audience"},
+              {"image":"themoviedb://image.rating","value":8.5,"type":"audience"}]}"#);
+        assert_eq!(full.ratings.len(), 4);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.ratings.len(), 4);
+        assert!(!needs_rating_enrich(&out), "enriched card is not refetched");
+        // A show takes its OWN scores, never its representative episode's.
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S"}"#);
+        assert!(needs_rating_enrich(&show));
+        let mut facts = row(r#"{"type":"episode","ratingKey":"10","title":"E1",
+            "Media":[{"videoResolution":"1080","videoCodec":"h264",
+            "Part":[{"file":"/tv/S/S01E01.mkv"}]}],
+            "Rating":[{"image":"imdb://image.rating","value":6.0,"type":"audience"}]}"#);
+        facts.ratings = full.ratings.clone();
+        let out = with_episode_facts(&show, &facts);
+        assert_eq!(out.ratings.len(), 4, "the show record's scores");
+        assert_eq!(out.vcodec, "h264", "episode format facts still land");
     }
 
     #[test]

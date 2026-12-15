@@ -122,6 +122,9 @@ mod tests {
                 view_count: Some(7), bitrate_kbps: Some(8000), media_count: 2, ..Default::default() }),
             audio_channels: Some(6), audio_langs: vec!["eng".into()],
             sub_langs: vec!["vie".into()], bluray: true,
+            ratings: vec![crate::metadata::Rating {
+                art: crate::metadata::RatingArt::TomatoFresh, value: 9.0, critic: true,
+            }],
             versions: vec![crate::pms::MediaVersion {
                 id: plx_plex::plex::MediaId(3082), kbps: 25_200, resolution: "4k".into(),
                 vcodec: "hevc".into(), size: i64::MAX, hdr: true, ..Default::default()

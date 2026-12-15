@@ -208,6 +208,8 @@ fn movie(m: &PmsMovie, w: &mut impl Sink) {
         // The logo version is paint state. Keep the canonical hash of existing recordings.
         logo: _,
         // A folder row never reaches a boot capture (hubs carry no folders).
+        // Poster-pill scores are paint state, like the logo.
+        ratings: _,
         folder_parent: _ } = m;
     w.u32(sid.raw().into()); w.u64(*sec as u64); w.text(title); w.u32(*year as u32);
     w.text(rating); w.u64(*dur_ns as u64);

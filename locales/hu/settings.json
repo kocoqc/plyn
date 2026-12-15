@@ -421,5 +421,7 @@
   "settings.subtitle_style.font.lg_display.short": "LG Display (tévé)",
   "settings.subtitle_style.font.arimo": "Arimo (Arial-stílus)",
   "settings.subtitle_style.font.be_vietnam_pro": "Be Vietnam Pro",
-  "settings.subtitle_style.font.roboto": "Roboto"
+  "settings.subtitle_style.font.roboto": "Roboto",
+  "settings.subtitle_style.font.montserrat": "Montserrat",
+  "settings.subtitle_style.font.nunito": "Nunito"
 }

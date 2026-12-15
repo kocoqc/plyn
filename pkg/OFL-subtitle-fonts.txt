@@ -1,15 +1,19 @@
-The subtitle typefaces shipped beside plxnative (pkg/subfont-arimo-bold.ttf,
-pkg/subfont-bevietnampro-bold.ttf and pkg/subfont-roboto-bold.ttf) are licensed under the
+The subtitle typefaces shipped beside plxnative (pkg/subfont-bevietnampro-bold.ttf,
+pkg/subfont-roboto-bold.ttf, pkg/subfont-montserrat-bold.ttf and
+pkg/subfont-nunito-bold.ttf) are licensed under the
 SIL Open Font License, Version 1.1. Their copyright notices and the licence text follow.
-
-=== subfont-arimo-bold.ttf: Arimo Bold (unmodified) ===
-Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo)
 
 === subfont-bevietnampro-bold.ttf: Be Vietnam Pro Bold (unmodified) ===
 Copyright 2021 The Be Vietnam Pro Project Authors (https://github.com/bettergui/BeVietnamPro),
 
 === subfont-roboto-bold.ttf: Roboto Bold (unmodified) ===
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+
+=== subfont-montserrat-bold.ttf: Montserrat Bold (unmodified) ===
+Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)
+
+=== subfont-nunito-bold.ttf: Nunito Bold (instanced at weight 700) ===
+Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

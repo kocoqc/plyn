@@ -832,6 +832,10 @@
     "value": "Outline width",
     "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for how thick the outline around subtitle text is, read out as a number (0 is no outline, 2 is the usual thickness). Short."
   },
+  "widgets.tracks.force_bottom": {
+    "value": "Always at bottom",
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for a switch that moves every subtitle cue to the bottom of the screen, including signs the file places at the top. Read out as On or Off. Short."
+  },
   "widgets.tracks.tone_black": {
     "value": "Black",
     "description": "Subtitle outline colour option (the Outline row of the Subtitle style page and the player's Style page): black, the usual outline colour."

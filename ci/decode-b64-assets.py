@@ -19,9 +19,9 @@ ASSETS = {
     "pkg/subfont-roboto-bold.ttf":
         "07ee011e62fd0dd0639f730fe20f6a49e325ecc1110134fadfb0062acdee3772",
     "rust-modules/appkit/src/hud_format/fixtures/classic.plxhud":
-        "6c865be4824da25000c0cfdbc177e311342d1a6103e21b80fd6200b73edd8e0b",
+        "32bf68e3a389a72ac96ad02ab6ad39feb5fcfd991a33f47f79067cd442d857b9",
     "site/hud/examples/classic.plxhud":
-        "6c865be4824da25000c0cfdbc177e311342d1a6103e21b80fd6200b73edd8e0b",
+        "32bf68e3a389a72ac96ad02ab6ad39feb5fcfd991a33f47f79067cd442d857b9",
 }
 
 

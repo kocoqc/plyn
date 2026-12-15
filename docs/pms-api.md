@@ -132,6 +132,13 @@ spec's "Media Queries" section documents the full query language.
   order) and its `descKey`; use that descending expression as supplied. Neither advertises a
   Genre filter. Typed `/firstCharacter?type=2|3|4` counts match the corresponding flat listing
   totals. Seasons accept `unwatchedLeaves=1`; episodes use `unwatched=1`.
+- **Folder view:** `GET /library/sections/{key}/folder` lists the section's folders and the
+  items directly in them, as on disk; without `parent` it lists the root, and a folder row's
+  key (`/library/sections/{key}/folder?parent=…`) carries the `parent` value that opens it —
+  not a ratingKey. It pages with the container window. Folder rows are `Metadata` of
+  `type:"folder"` (some servers also spell them as `Directory` rows); the client reads both,
+  deduplicated by parent value, and lists folders before media. Response shape not yet
+  re-verified against a live PMS in this lane (2026-12-15).
 - **Letter index:** `GET /library/sections/{key}/firstCharacter` → per-letter `Directory[]` with
   `size` counts in titleSort order (articles stripped); `/firstCharacter/{L}` returns the items.
   **`?firstCharacter=X` on `/all` is silently IGNORED** — jump = prefix-summed

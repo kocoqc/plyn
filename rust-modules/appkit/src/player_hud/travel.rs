@@ -5,8 +5,8 @@
 //! neighbours both ways ([`Order::links`]); the top group's Up and the bottom group's Down are the
 //! screen's edge answers ([`Order::top`], [`Order::bottom`]).
 //!
-//! It names no package: classic draws its row above the bar and its tabs below, so it comes out as
-//! row, bar, tabs; the reference draws the row below the bar and has no tabs, so it comes out as bar, row
+//! It names no package: classic draws its row above the bar and its tabs below it (above an open
+//! section's page), so it comes out as row, bar, tabs; the reference draws the row below the bar and has no tabs, so it comes out as bar, row
 //! (and the strip after the row while Chapters is open). A group with no stop in the state is not in the
 //! order, and travel skips it (`docs/hud-plugins.md`, D6).
 //!
@@ -14,8 +14,8 @@
 //! array, no heap): the screen's `links()` and its edge answer both read it.
 //!
 //! **A modal page is entered and left toward where the tabs are compiled** ([`Order::toward_tabs`]): classic
-//! draws its tabs under the page, so Up from a tab enters it and Down off it puts it away; a package whose
-//! tabs stand above the page (`rising-tabs`) has them the other way round. The lint asks the same geometry
+//! draws its tabs above the page (the Chapters pill over the strip), so Down from a tab enters it and Up
+//! off it puts it away; a package whose tabs stand under the page has them the other way round. The lint asks the same geometry
 //! whether that direction exists ([`tabs_span`], [`page_span`]: `HUD-E1501`).
 
 use plx_machine::machine::GroupId;
@@ -220,12 +220,12 @@ mod tests {
         assert_eq!(walk(&classic_for_test(), 0), [GROUP_ROW, GROUP_SCRUB, GROUP_TABS]);
     }
 
-    /// A modal section takes the middle: the bar and the row leave the order, the tabs stay under the page.
+    /// A modal section takes the middle: the bar and the row leave the order, the tabs stand above the page.
     #[test]
     fn a_modal_section_takes_the_bar_and_the_row_out_of_the_order() {
         let classic = classic_for_test();
-        assert_eq!(walk(&classic, CHAPTERS), [GROUP_STRIP, GROUP_TABS]);
-        assert_eq!(walk(&classic, INFO), [GROUP_SECTION, GROUP_TABS]);
+        assert_eq!(walk(&classic, CHAPTERS), [GROUP_TABS, GROUP_STRIP]);
+        assert_eq!(walk(&classic, INFO), [GROUP_TABS, GROUP_SECTION]);
     }
 
     /// The reference draws its row below the bar and has no tab pills (its section openers are discs in the row).
@@ -322,16 +322,16 @@ mod tests {
         assert_eq!(walk(&rising, INFO), [GROUP_TABS, GROUP_SECTION]);
     }
 
-    /// **The way into and out of a modal page is the way the tabs lie.** Classic's tabs are under the page: toward the
-    /// tabs is Down (Down off the page puts it away) and toward the page is Up (Up from a tab enters it). Rising-tabs'
-    /// are above it, so both turn round. A state with no tabs, or no page, keeps today's Down.
+    /// **The way into and out of a modal page is the way the tabs lie.** Classic's tabs stand above the page (the
+    /// Chapters pill over the strip), as rising-tabs' do: toward the tabs is Up (Up off the page puts it away) and
+    /// toward the page is Down (Down from a tab enters it). A state with no tabs, or no page, keeps today's Down.
     #[test]
     fn the_way_into_a_modal_page_follows_where_the_tabs_are_compiled() {
         let classic = classic_for_test();
         let rising = rising_tabs();
         for open in [CHAPTERS, INFO] {
             let below = order_of(&classic, open);
-            assert_eq!((below.toward_tabs(), below.toward_page()), (Dir::Down, Dir::Up), "classic, open {open}");
+            assert_eq!((below.toward_tabs(), below.toward_page()), (Dir::Up, Dir::Down), "classic, open {open}");
             let above = order_of(&rising, open);
             assert_eq!((above.toward_tabs(), above.toward_page()), (Dir::Up, Dir::Down), "rising-tabs, open {open}");
         }
@@ -348,11 +348,11 @@ mod tests {
     }
 
     /// The lint and the order read one geometry: the page's span is the strip's (Chapters) or the buttons' (Info), the
-    /// tabs' is the pills', and rising-tabs' pills stand wholly above the page in both its states, classic's wholly below.
+    /// tabs' is the pills', and both packages' pills stand wholly above the page in both their states.
     #[test]
     fn the_spans_the_lint_reads_are_the_orders_and_the_tabs_clear_the_page() {
         let slot = ControlSlot::Discs(Controls { previous: false, next: false });
-        for (compiled, tabs_above) in [(classic_for_test(), false), (rising_tabs(), true)] {
+        for (compiled, tabs_above) in [(classic_for_test(), true), (rising_tabs(), true)] {
             for open in [CHAPTERS, INFO] {
                 let (state, skip) = frame_state(&compiled, open, slot, true, false).expect("the state");
                 let tabs = tabs_span(&state.geometry(skip)).expect("the state places tabs");

@@ -579,7 +579,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
     InvalidCase {
         name: "decor-overlap: an image runs under a button",
         code: "HUD-E1003",
-        pointer: "/layout/block/3/cells/0/rect/cells/0/image",
+        pointer: "/layout/block/4/cells/0/rect/cells/0/image",
         base: Base::Classic,
         edits: &[(r#""w": 320, "h": 180"#, r#""w": 1600, "h": 180"#)],
         langs: &["en", "ru"],

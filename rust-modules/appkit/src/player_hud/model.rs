@@ -68,6 +68,9 @@ pub struct HudModel {
     pub sub_outline_tone: SubtitleOutlineTone,
     /// `plx_media::route::subtitle_outline_width()`: the drawn caption outline's thickness.
     pub sub_outline_width: SubtitleOutlineWidth,
+    /// `plx_media::route::subtitle_force_bottom()`: whether an image display set is shifted
+    /// down to the bottom margin at draw (`draw_subtitle_bitmap`).
+    pub sub_force_bottom: bool,
     /// `plx_media::player::desired_sub_idx()`: the selected subtitle track, -1 when off.
     pub sub_sel: i32,
     /// `plx_media::player::active_bitmap_key(plx_media::player::playpos_ns(ps))`: the `start_ns` key
@@ -118,6 +121,7 @@ impl Default for HudModel {
             sub_tone: SubtitleTone::default(),
             sub_outline_tone: SubtitleOutlineTone::default(),
             sub_outline_width: SubtitleOutlineWidth::default(),
+            sub_force_bottom: false,
             sub_sel: -1,
             controls: super::state::Controls::NONE,
             chapters: false,

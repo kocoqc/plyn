@@ -663,8 +663,8 @@ fn walk<H: Host>(
             }
         }
         if let Some(kicker) = kicker_rect.take() { draw_title(f, row, q, Some(kicker), None); }
-        // right after the bar's band, so the still floats over the title block and the row above it
-        // and under the tabs below, as classic orders them
+        // right after the bar's band, so the still floats over the title block and the row above it,
+        // as classic orders them
         if let Some((live, track)) = bar.take() {
             draw_scrub_preview(p, f.ps, f.model, row, live, track);
         }
@@ -1557,7 +1557,7 @@ mod tests {
 
         /// **The card's appear is the card's**: at every point of the spring the section path draws what the
         /// hand-written card drew at that appear (its fills with their cascaded alpha, its words, where they stand,
-        /// risen by `Popover::RISE * (1 - appear)`), and ONLY the card: the tab row under it is the same at every
+        /// risen by `Popover::RISE * (1 - appear)`), and ONLY the card: the tab row above it is the same at every
         /// appear, as main painted it outside the panel's `.alpha(appear)`.
         #[test]
         fn the_card_at_every_appear_is_what_the_hand_written_card_drew_and_the_tabs_do_not_move() {
@@ -1645,12 +1645,15 @@ mod tests {
         }
 
         /// The ground, the buttons, the glyphs and every run's x, width and size are the card's. The compiled
-        /// state is the panel and the tab row under it; for an item without chapters classic draws no pill
+        /// state is the panel and the tab row above it; for an item without chapters classic draws no pill
         /// there (Info folded into More), so the runs are the card's own.
         #[test]
         fn the_ground_the_buttons_the_glyphs_and_the_columns_are_the_cards() {
             let (new, old) = both("playing");
-            let (card, _) = card_geometry();
+            let (hand, _) = card_geometry();
+            // classic's tabs band stands above the card now: in this chapterless scene no pill is
+            // drawn in it, so the card drops by the 45 gap alone
+            let card = Rect::new(hand.x, hand.y + 45.0, hand.w, hand.h);
             let rect_of = |c: &Census, r: Rect| c.0.iter().filter(|(_, at)| *at == r).count();
             assert!(rect_of(&new, card) > 0 && rect_of(&new, card) == rect_of(&old, card), "the ground is painted as the card paints it");
             assert_eq!(new.2, old.2, "the glyphs: Play on From the Beginning, Info on Go to Show/Movie");
@@ -1771,7 +1774,9 @@ mod tests {
         #[test]
         fn a_group_stays_inside_its_worst_case_rect() {
             let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
-            let state = hud.compiled.lookup(OPEN_INFO, Slot::Discs, true, true, false).expect("an info state");
+            // the scene below is chapterless, so the state read is the chapterless one (no pill in
+            // the tabs band above the card, and the card 64 higher than with chapters)
+            let state = hud.compiled.lookup(OPEN_INFO, Slot::Discs, false, true, false).expect("an info state");
             assert_eq!(state.groups.len(), 1, "classic's info text block is one group");
             let rect = state.groups[0].rect;
             let bare = Detail { genres: vec![], year: 0, dur_ms: 0, rating: String::new(), ..playing() };

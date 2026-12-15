@@ -398,6 +398,17 @@ fn sub_screen_rect(r: (i32, i32, i32, i32), cw: i32, ch: i32) -> Rect {
 /// while leaving the dialogue still behind the scrim. Measuring the group and moving it as ONE
 /// unit is also why this is not a per-rect lift: two-line dialogue is two rects with different
 /// overhangs, and lifting each by its own would collapse them onto each other.
+/// How far DOWN to shift an image display set so its bottom touches [`SUB_BASE_Y`] (the
+/// caption baseline, `BOTTOM_GAP` above the frame's bottom): the set's own bottom is the
+/// lowest rect's, and a set already at or below the baseline shifts nothing.
+fn force_bottom_shift<I: Iterator<Item = Rect>>(rects: I) -> f32 {
+    let bottom = rects.map(|r| r.y + r.h).fold(f32::MIN, f32::max);
+    if bottom == f32::MIN {
+        return 0.0;
+    }
+    (SUB_BASE_Y - bottom).max(0.0)
+}
+
 fn hud_lift<I: Iterator<Item = Rect>>(rects: I, hud_up: bool, band: HudBand) -> f32 {
     if !hud_up {
         return 0.0;
@@ -483,14 +494,24 @@ pub fn draw_subtitle_bitmap(cache: &mut SubtitleBitmaps, hud_up: bool, band: Hud
                 cache.key = k;
                 cache.sel = sel;
             }
-            let lift = hud_lift(set.iter().map(|(_, r)| *r), hud_up, band);
+            // Force-to-bottom: the whole set shifts down as one unit (a sign over dialogue
+            // keeps its place above it) until its bottom touches the caption baseline; a set
+            // already there or below it does not move, and nothing ever shifts up. The cached
+            // rects stay as authored, so toggling the pick moves the cue on screen at once.
+            let down = if model.sub_force_bottom {
+                force_bottom_shift(set.iter().map(|(_, r)| *r))
+            } else {
+                0.0
+            };
+            let lift = hud_lift(set.iter().map(|(_, r)| Rect::new(r.x, r.y + down, r.w, r.h)), hud_up, band);
             // the tone TINTS a bitmap: the image shader multiplies by it, so a PGS cue keeps its
             // authored colours and outline and only gives up light (white is the identity)
             let tint = subtitle_tint(model);
             let p = Painter::root();
             for (tex, r) in set.iter() {
-                let dy = if overhangs(*r, band) { lift } else { 0.0 };
-                p.tex(*tex, Rect::new(r.x, r.y - dy, r.w, r.h), 0.0, tint);
+                let placed = Rect::new(r.x, r.y + down, r.w, r.h);
+                let dy = if overhangs(placed, band) { lift } else { 0.0 };
+                p.tex(*tex, Rect::new(placed.x, placed.y - dy, placed.w, placed.h), 0.0, tint);
             }
         }
     }

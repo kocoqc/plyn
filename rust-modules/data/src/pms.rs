@@ -2389,20 +2389,86 @@ fn place_heroes(pool: Vec<(Arc<PmsMovie>, String, usize)>, build: &mut HubBuild)
 /// than after it (`plx_base::task::beside`). The read-ahead behind its preview is NOT: it starts
 /// once both answered, so a source whose hub list fails costs one extra request (the deck's), not
 /// the deck's and its look-ahead pages on every retry.
+/// The synthetic Home shelf of Vietnamese movies (owner, 2026-12-15), built per source in
+/// [`fetch_source`] from each movie library's country filter. Its id is ours, not PMS's.
+const VIETNAM_HUB_ID: &str = "home.movies.vietnam";
+const VIETNAM_TITLE: &str = "Phim Việt Nam";
+
+/// The country tag id naming Vietnam in a section's `country` filter directory, however the
+/// server's metadata agent spells it. `None` when the library holds no Vietnamese film.
+fn vietnam_country_tag(directory: &[plx_plex::plex::LibrarySection]) -> Option<String> {
+    directory.iter()
+        .find(|entry| matches!(entry.title.trim().to_lowercase().as_str(),
+            "vietnam" | "viet nam" | "việt nam"))
+        .map(|entry| entry.key.clone())
+        .filter(|key| !key.is_empty())
+}
+
+/// The shelf for `items`, or `None` when empty — the row hides rather than heading nothing.
+/// `key` is the first contributing library's filtered listing, so a ring reload re-reads the
+/// same answer; the row does not page (`more` false), its preview is the row.
+fn vietnamese_shelf(items: Vec<Arc<PmsMovie>>, key: String) -> Option<Shelf> {
+    if items.is_empty() { return None; }
+    let total = items.len();
+    Some(Shelf {
+        title: VIETNAM_TITLE.into(), hub_id: VIETNAM_HUB_ID.into(), key,
+        positions: (0..total).collect(), items, total,
+        offset: 0, end: total, more: false, shown: 0,
+        row: Default::default(), epoch: 0, library: ShelfLibrary::Mixed,
+    })
+}
+
+/// **Vietnamese movies on this server**: every movie library's `country` filter directory is
+/// asked for its Vietnam tag, and that library's filtered listing (`type=1&country=<tag>`,
+/// newest first) contributes its films. PMS has no original-language filter directory, so
+/// country is the source; a film whose metadata names no country is not in the row. Any
+/// failure answers empty — this shelf must never fail the source's Home.
+fn fetch_vietnamese(c: &plx_plex::plex::Client, sid: ServerId) -> Option<Shelf> {
+    let sections = c.sections()?;
+    let mut items: Vec<Arc<PmsMovie>> = Vec::new();
+    let mut key = String::new();
+    for section in sections.directory.iter().filter(|s| s.kind == "movie") {
+        let Ok(section_key) = section.key.parse::<i64>() else { continue };
+        let filters = [("type".to_string(), "1".to_string())];
+        let Some(directory) = c.section_directory(section_key, "country", &filters) else { continue };
+        let Some(tag) = vietnam_country_tag(&directory.directory) else { continue };
+        let terms = [("type".to_string(), "1".to_string()), ("country".to_string(), tag.clone())];
+        let query = plx_plex::plex::SectionQuery {
+            section_key, sort: "addedAt:desc", filters: &terms,
+            start: 0, size: MAX_SHELF_ITEMS as i64, include_meta: false, folder_parent: None,
+        };
+        let Some(listing) = c.section_items_query(&query) else { continue };
+        if key.is_empty() {
+            key = format!("/library/sections/{section_key}/all?type=1&country={tag}&sort=addedAt:desc");
+        }
+        for item in &listing.metadata {
+            if items.len() >= MAX_SHELF_ITEMS { break; }
+            if let Some(card) = shelf_card(item, sid) {
+                if !items.iter().any(|m| m.rk == card.rk) { items.push(Arc::new(card)); }
+            }
+        }
+    }
+    vietnamese_shelf(items, key)
+}
+
 fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)]) -> Option<SourceBuild> {
-    let (build, cw) = std::thread::scope(|s| {
+    let (build, cw, vietnam) = std::thread::scope(|s| {
         let cw = plx_base::task::beside(s, "hubs-deck", move || c.continue_watching(HUB_FETCH_COUNT));
+        let vietnam = plx_base::task::beside(s, "hubs-vietnam", move || fetch_vietnamese(c, sid));
         let build = project_hubs(sid, held, |req| match req {
             Some(req) => c.home_hubs_page(HUB_FETCH_COUNT, req),
             None => c.home_hubs(HUB_FETCH_COUNT),
         });
-        (build, cw.finish())
+        (build, cw.finish(), vietnam.finish())
     });
     // The Continue Watching shelf comes from the DEDICATED hub (see `project`). Its failure fails
     // THIS SOURCE (`?`) — nothing of it commits and it retries on its own backoff. Losing the most
     // important shelf to a transient error would be worse than briefly showing the previous one.
     let (mut build, cw) = (build?, cw?);
     project_deck(&mut build, &cw, sid);
+    // First among the source's shelves: the deck merges ahead of every shelf, so this row
+    // stands right after Continue Watching, before Recently Added.
+    if let Some(shelf) = vietnam { build.shelves.insert(0, shelf); }
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
     Some(build)
 }

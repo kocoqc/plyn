@@ -135,6 +135,18 @@ const HERO_ROW_Y: f32 = theme::hero::HOME_ACTIONS_Y;
 /// (~402) — the shelf's heading (base − TITLE_DY) stands clear under it, and a portrait
 /// poster's foot plus caption still fit above the bottom margin with the next heading peeking.
 const PREVIEW_REST_Y: f32 = 512.0;
+
+/// **A shelf's draw alpha on the way to the grid page** (owner, 2026-12-15): once the dive
+/// lands, only the focused shelf stands — the rows above (and below) are hidden completely
+/// so their posters never cover the backdrop or the sticky header's description. They fade
+/// out with the dive (`sp`), so the hero page keeps its peeking first shelf, and with no
+/// shelf focused nothing is hidden.
+fn shelf_row_alpha(row: usize, focused: Option<usize>, sp: f32) -> f32 {
+    match focused {
+        Some(f) if f != row => (1.0 - sp).clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
 const HERO_CTRL_D: f32 = StatusOverlay::CTRL_H;
 #[cfg(test)]
 const SOURCE_PAD: f32 = theme::space::XS;
@@ -2612,7 +2624,7 @@ impl HomeScreen {
             let heading = self.focused_heading(visible_focus);
             self.draw_grid(f, view, &env, p, heading)
         });
-        plx_ui::profile::phase("hm.badges", || self.draw_poster_badges(f, view, p, false));
+        plx_ui::profile::phase("hm.badges", || self.draw_poster_badges(f, view, &env, p, false));
         plx_ui::profile::phase("hm.dim", || self.draw_dim_overlay(f, view, &env, p));
         plx_ui::profile::phase("hm.preview", || {
             self.draw_preview_header(view, &env, p, focus, f.measure)
@@ -2708,13 +2720,16 @@ impl HomeScreen {
     /// the shelves (the focused tile's glow included) and under the preview header, which
     /// covers the shelves resting above the focused one. Cards with no score the server
     /// sent draw nothing.
-    fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, p: Painter, focused_only: bool) {
+    fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter, focused_only: bool) {
         const PILL_H: f32 = 46.0;
         const PILL_PAD: f32 = 14.0;
         const PILL_GAP: f32 = 6.0;
         const INSET: f32 = 6.0;
+        let focused_row = self.focused_grid(self.visible_focus(f.focus.current))
+            .map(|(row, _)| row)
+            .or_else(|| self.focused_heading(self.visible_focus(f.focus.current)));
         for row in 0..self.rows.len() {
-            if !self.shelf_on_screen(row) {
+            if !self.shelf_on_screen(row) || shelf_row_alpha(row, focused_row, env.sp) <= 0.01 {
                 continue;
             }
             for (col, elem) in self.rows[row].elems.iter().enumerate() {
@@ -2804,7 +2819,7 @@ impl HomeScreen {
                 shelf.paint_focused(f, p, &self.cards_with(f.cx, view, row), self.section(row));
             }
         }
-        self.draw_poster_badges(f, view, p, true);
+        self.draw_poster_badges(f, view, env, p, true);
     }
 
     /// **The sticky focus-preview header**: on the grid page the hero (and its preview info)
@@ -2960,7 +2975,15 @@ impl HomeScreen {
         p: Painter,
         heading: Option<usize>,
     ) {
+        let focused_row = self.focused_grid(self.visible_focus(f.focus.current))
+            .map(|(row, _)| row)
+            .or(heading);
         for row in 0..self.rows.len() {
+            let row_alpha = shelf_row_alpha(row, focused_row, env.sp);
+            if row_alpha <= 0.01 {
+                continue;
+            }
+            let p = p.alpha(row_alpha);
             let Some(hub) = self.hub(view, row) else {
                 continue;
             };
@@ -3098,13 +3121,16 @@ impl HomeScreen {
         // from the hero (`OnlyIfFocused`, `pointable` is false while the hero is up).
         {
             let hero_up = self.snap.pos < 0.5;
-            let focused_row = self.focused_grid(focus).map(|(row, _)| row).filter(|_| !hero_up);
+            let focused_row = self.focused_grid(focus).map(|(row, _)| row)
+                .or_else(|| self.focused_heading(focus)).filter(|_| !hero_up);
             for (row_index, row) in self.rows.iter().enumerate() {
                 // Keep the whole focused row hoverable while vertical reveal is in flight.
                 // Other partially visible rows must not steal focus as they pass the pointer.
                 let row_focused = focused_row == Some(row_index);
                 // A row off screen has nothing to hit; only the focused one keeps its stops.
-                if !row_focused && !self.shelf_on_screen(row_index) {
+                // On the grid page the other shelves are not drawn at all
+                // ([`shelf_row_alpha`]), so they take no pointer stops either.
+                if !row_focused && (focused_row.is_some() || !self.shelf_on_screen(row_index)) {
                     continue;
                 }
                 // Every tile of the row shares one y, so one answer says whether a pointer passing

@@ -705,6 +705,16 @@ struct SecState {
     sort_desc: bool,
     unwatched: bool,
     genre: Option<Arc<GenreEntry>>,
+    /// The country tag id the listing filters by (`QueryEdit::Country`), set by Home's
+    /// Vietnamese row opening this library. Transient — not in the saved view, not in the
+    /// Collections loan — and cleared by opening the listing fresh without one or from the
+    /// Library menu's filter section.
+    country: Option<String>,
+    /// A `QueryEdit::OpenListing` whose sort menu has not landed: the first page restores
+    /// `pending_sort` instead of the saved sort and does not re-apply the saved genre the
+    /// opening cleared. Cleared when the menu lands.
+    pending_open: bool,
+    pending_sort: Option<(String, bool)>,
     // menus (kept across re-queries)
     sorts: Arc<Vec<SortEntry>>,
     genres: Arc<Vec<GenreEntry>>,
@@ -967,6 +977,9 @@ impl Default for SecState {
             sort_desc: false,
             unwatched: false,
             genre: None,
+            country: None,
+            pending_open: false,
+            pending_sort: None,
             sorts: Arc::default(),
             genres: Arc::default(),
             genres_done: false,
@@ -1046,6 +1059,9 @@ impl SecState {
         }
         if let Some(genre) = &self.genre {
             filters.push(("genre".into(), genre.id.clone()));
+        }
+        if let Some(country) = &self.country {
+            filters.push(("country".into(), country.clone()));
         }
         filters
     }
@@ -1768,6 +1784,57 @@ impl BrowseState {
             },
         }
     }
+    /// Set or clear the country filter. Only the primary listing carries one (a type the
+    /// filters do not apply to keeps it unapplied, as the genre); clearing is always allowed.
+    fn set_country(&mut self, tag: Option<String>) -> bool {
+        let current = self.cur();
+        let Some(state) = self.states.get_mut(current) else { return false };
+        if tag.is_some() && state.library_type != LibraryType::Primary {
+            return false;
+        }
+        if state.country == tag {
+            return true;
+        }
+        state.country = tag;
+        self.requery();
+        true
+    }
+    /// Open the current section's own listing fresh (`QueryEdit::OpenListing`): primary type,
+    /// genre and Unwatched cleared, the country applied, and `recent` ordering by date added.
+    /// The saved view is untouched — this opening is a visit, not a preference — so a saved
+    /// genre the opening cleared is not re-applied by the first page's restore
+    /// (`pending_open`), and a `recent` sort the menu cannot name yet rides that restore
+    /// (`pending_sort`) instead of opening in the default order.
+    fn open_listing(&mut self, recent: bool, country: Option<String>) -> bool {
+        let current = self.cur();
+        if self.states.get(current).is_none() {
+            return false;
+        }
+        if self.cur_state().is_some_and(|state| state.library_type != LibraryType::Primary)
+            && !self.set_library_type(LibraryType::Primary)
+        {
+            return false;
+        }
+        let sort_at = recent.then(|| {
+            self.sorts().iter().position(|sort| sort.key == "addedAt")
+        }).flatten();
+        let Some(state) = self.states.get_mut(current) else { return false };
+        state.genre = None;
+        state.unwatched = false;
+        state.country = country;
+        state.pending_open = state.sorts.is_empty();
+        state.pending_sort = if recent && state.sorts.is_empty() {
+            Some(("addedAt".to_string(), true))
+        } else {
+            None
+        };
+        if let Some(index) = sort_at {
+            state.sort_idx = index;
+            state.sort_desc = true;
+        }
+        self.requery();
+        true
+    }
     /// Edit every listing row the change covers, in every section's loaded pages.
     ///
     /// A read-back's [`ViewEdit::Facts`] that COVERS a row of a listing whose MEMBERSHIP depends on
@@ -1986,17 +2053,25 @@ impl BrowseState {
         }
         let section = self.sections.get(i)?;
         let machine = &self.sources.get(section.src)?.machine_id;
-        let view = self.view_memory.get(machine, section.key)?;
+        let view = self.view_memory.get(machine, section.key);
         let primary = state.library_type == LibraryType::Primary;
-        let sort = if primary {
-            view.primary_sort()
-        } else if view.listing == state.library_type.wire() {
-            view.listing_sort()
+        // A fresh opening (`open_listing`) names its own sort and cleared the genre on
+        // purpose: its pending sort wins over the saved one, and the saved genre stays in
+        // the record for the next ordinary visit rather than narrowing this one.
+        let sort = if state.pending_sort.is_some() {
+            state.pending_sort.clone()
         } else {
-            None
-        }.map(|(sort, desc)| (sort.to_string(), desc));
-        let genre = (primary && state.genre.is_none() && !view.genre.is_empty())
-            .then(|| view.genre.clone());
+            view.and_then(|view| if primary {
+                view.primary_sort()
+            } else if view.listing == state.library_type.wire() {
+                view.listing_sort()
+            } else {
+                None
+            }.map(|(sort, desc)| (sort.to_string(), desc)))
+        };
+        let genre = (!state.pending_open && primary && state.genre.is_none())
+            .then(|| view.map(|view| view.genre.clone()).filter(|genre| !genre.is_empty()))
+            .flatten();
         if sort.is_none() && genre.is_none() {
             return None;
         }
@@ -2232,6 +2307,10 @@ impl BrowseState {
                     // remembered, the depth is not, so a restart opens the root.
                     Some(QueryEdit::FolderOpen { parent, title }) => self.folder_open(parent, title),
                     Some(QueryEdit::FolderUp) => self.folder_up(),
+                    // The country is transient (see `SecState::country`): no saved-view note.
+                    Some(QueryEdit::Country(tag)) => self.set_country(tag),
+                    Some(QueryEdit::OpenListing { recent, country }) =>
+                        self.open_listing(recent, country),
                     None => true,
                 }
             }
@@ -2497,6 +2576,31 @@ impl BrowseState {
     fn favorite_sections(&self) -> Vec<(ServerId, i64, bool)> {
         self.library_pins().into_iter().filter_map(|(source, key, favorite)| {
             self.sources.get(source).map(|row| (row.sid, key, favorite))
+        }).collect()
+    }
+    /// Each section's CURRENT primary-listing sort as a PMS `sort=` term, for Home's
+    /// Movies / TV Shows rows: the live sort while its menu is known, else the persisted
+    /// saved-view sort (the closest read at hubs-fetch time — the live menu of a library
+    /// never opened this session is not known there). A section with neither is absent:
+    /// its catalog default (Title, A–Z) is the fetch's fallback.
+    fn section_sorts(&self) -> Vec<(ServerId, i64, String)> {
+        self.sections.iter().enumerate().filter_map(|(index, section)| {
+            let source = self.sources.get(section.src)?;
+            let live = self.states.get(index)
+                .filter(|state| state.library_type == LibraryType::Primary)
+                .and_then(|state| state.sorts.get(state.sort_idx)
+                    .map(|sort| sort.query(state.sort_desc)));
+            let sort = live.or_else(|| {
+                let (key, desc) = self.view_memory.get(&source.machine_id, section.key)?
+                    .primary_sort()?;
+                Some(match (desc, key.split_once(',')) {
+                    (true, Some((first, rest))) => format!("{first}:desc,{rest}"),
+                    (true, None) => format!("{key}:desc"),
+                    (false, Some(_)) => key.to_string(),
+                    (false, None) => format!("{key}:asc"),
+                })
+            })?;
+            Some((source.sid, section.key, sort))
         }).collect()
     }
     fn tab_has_favorite(&self, kind: SecKind) -> bool {
@@ -3993,6 +4097,8 @@ impl BrowseState {
                                             }
                                         }
                                         state.sorts = Arc::new(sorts);
+                                        state.pending_open = false;
+                                        state.pending_sort = None;
                                         state.sort_resolved = result.resolved.sort;
                                         state.genre_resolved = result.resolved.genre;
                                     }

@@ -2391,8 +2391,14 @@ fn place_heroes(pool: Vec<(Arc<PmsMovie>, String, usize)>, build: &mut HubBuild)
 /// the deck's and its look-ahead pages on every retry.
 /// The synthetic Home shelf of Vietnamese movies (owner, 2026-12-15), built per source in
 /// [`fetch_source`] from each movie library's country filter. Its id is ours, not PMS's.
-const VIETNAM_HUB_ID: &str = "home.movies.vietnam";
+pub const VIETNAM_HUB_ID: &str = "home.movies.vietnam";
 const VIETNAM_TITLE: &str = "Phim Việt Nam";
+/// The synthetic "Movies" / "TV Shows" Home shelves (owner, 2026-12-15): every library of
+/// the kind, in that library's catalog sort, standing Movies, Phim Việt Nam, TV Shows after Continue Watching. Their ids are ours, not PMS's.
+pub const MOVIES_HUB_ID: &str = "home.movies.all";
+pub const SHOWS_HUB_ID: &str = "home.television.all";
+const MOVIES_TITLE: &str = "Movies";
+const SHOWS_TITLE: &str = "TV Shows";
 
 /// The country tag id naming Vietnam in a section's `country` filter directory, however the
 /// server's metadata agent spells it. `None` when the library holds no Vietnamese film.
@@ -2405,13 +2411,13 @@ fn vietnam_country_tag(directory: &[plx_plex::plex::LibrarySection]) -> Option<S
 }
 
 /// The shelf for `items`, or `None` when empty — the row hides rather than heading nothing.
-/// `key` is the first contributing library's filtered listing, so a ring reload re-reads the
+/// `key` is the first contributing library's listing, so a ring reload re-reads the
 /// same answer; the row does not page (`more` false), its preview is the row.
-fn vietnamese_shelf(items: Vec<Arc<PmsMovie>>, key: String) -> Option<Shelf> {
+fn synthetic_shelf(hub_id: &str, title: &str, items: Vec<Arc<PmsMovie>>, key: String) -> Option<Shelf> {
     if items.is_empty() { return None; }
     let total = items.len();
     Some(Shelf {
-        title: VIETNAM_TITLE.into(), hub_id: VIETNAM_HUB_ID.into(), key,
+        title: title.into(), hub_id: hub_id.into(), key,
         positions: (0..total).collect(), items, total,
         offset: 0, end: total, more: false, shown: 0,
         row: Default::default(), epoch: 0, library: ShelfLibrary::Mixed,
@@ -2448,27 +2454,75 @@ fn fetch_vietnamese(c: &plx_plex::plex::Client, sid: ServerId) -> Option<Shelf> 
             }
         }
     }
-    vietnamese_shelf(items, key)
+    synthetic_shelf(VIETNAM_HUB_ID, VIETNAM_TITLE, items, key)
 }
 
-fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)]) -> Option<SourceBuild> {
-    let (build, cw, vietnam) = std::thread::scope(|s| {
+/// **Movies / TV Shows on this server**: every library of the kind contributes its listing
+/// (`type=1` / `type=2`) in THAT library's current catalog sort (`sorts`: section key to
+/// PMS sort term — live where known, else the persisted saved-view sort; absent = the
+/// catalog default, Title A–Z), merged and deduped to one shelf each, capped at the shelf
+/// window. Libraries of one kind with different sorts each contribute in their own order;
+/// the merge concatenates in section order. The key is the first contributing library's
+/// listing — the "Xem thêm" tile's full-library destination. Any failure answers empty for
+/// that row; these shelves must never fail the source's Home.
+fn fetch_library_rows(
+    c: &plx_plex::plex::Client, sid: ServerId, sorts: &[(i64, String)],
+) -> (Option<Shelf>, Option<Shelf>) {
+    let Some(sections) = c.sections() else { return (None, None) };
+    let row = |kind: &str, type_code: &str, hub_id: &str, title: &str| {
+        let mut items: Vec<Arc<PmsMovie>> = Vec::new();
+        let mut key = String::new();
+        for section in sections.directory.iter().filter(|s| s.kind == kind) {
+            let Ok(section_key) = section.key.parse::<i64>() else { continue };
+            let sort = sorts.iter().find(|(key, _)| *key == section_key)
+                .map_or("titleSort:asc", |(_, sort)| sort.as_str());
+            let terms = [("type".to_string(), type_code.to_string())];
+            let query = plx_plex::plex::SectionQuery {
+                section_key, sort, filters: &terms,
+                start: 0, size: MAX_SHELF_ITEMS as i64, include_meta: false, folder_parent: None,
+            };
+            let Some(listing) = c.section_items_query(&query) else { continue };
+            if key.is_empty() {
+                key = format!("/library/sections/{section_key}/all?type={type_code}&sort={sort}");
+            }
+            for item in &listing.metadata {
+                if items.len() >= MAX_SHELF_ITEMS { break; }
+                if let Some(card) = shelf_card(item, sid) {
+                    if !items.iter().any(|m| m.rk == card.rk) { items.push(Arc::new(card)); }
+                }
+            }
+        }
+        synthetic_shelf(hub_id, title, items, key)
+    };
+    (
+        row("movie", "1", MOVIES_HUB_ID, MOVIES_TITLE),
+        row("show", "2", SHOWS_HUB_ID, SHOWS_TITLE),
+    )
+}
+
+fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)], sorts: &[(i64, String)]) -> Option<SourceBuild> {
+    let (build, cw, vietnam, library_rows) = std::thread::scope(|s| {
         let cw = plx_base::task::beside(s, "hubs-deck", move || c.continue_watching(HUB_FETCH_COUNT));
         let vietnam = plx_base::task::beside(s, "hubs-vietnam", move || fetch_vietnamese(c, sid));
+        let library_rows = plx_base::task::beside(s, "hubs-library-rows", move || fetch_library_rows(c, sid, sorts));
         let build = project_hubs(sid, held, |req| match req {
             Some(req) => c.home_hubs_page(HUB_FETCH_COUNT, req),
             None => c.home_hubs(HUB_FETCH_COUNT),
         });
-        (build, cw.finish(), vietnam.finish())
+        (build, cw.finish(), vietnam.finish(), library_rows.finish())
     });
     // The Continue Watching shelf comes from the DEDICATED hub (see `project`). Its failure fails
     // THIS SOURCE (`?`) — nothing of it commits and it retries on its own backoff. Losing the most
     // important shelf to a transient error would be worse than briefly showing the previous one.
     let (mut build, cw) = (build?, cw?);
     project_deck(&mut build, &cw, sid);
-    // First among the source's shelves: the deck merges ahead of every shelf, so this row
-    // stands right after Continue Watching, before Recently Added.
-    if let Some(shelf) = vietnam { build.shelves.insert(0, shelf); }
+    // First among the source's shelves: the deck merges ahead of every shelf, so these rows
+    // stand right after Continue Watching — Movies, then Vietnamese, then TV Shows — before
+    // Recently Added.
+    let (movies, shows) = library_rows;
+    for shelf in [shows, vietnam, movies].into_iter().flatten() {
+        build.shelves.insert(0, shelf);
+    }
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
     Some(build)
 }
@@ -2846,8 +2900,10 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
     if !new_cat.is_empty() {
         new_hubs.push(HubRow {
             // the hub id the rest of the module matches on (hero-pool eligibility,
-            // `hub_is_continue`), rather than the dedicated hub's own "continueWatching"
-            title: plx_os::i18n::msg::browse_home_continue_watching().to_string(),
+            // `hub_is_continue`), rather than the dedicated hub's own "continueWatching".
+            // The heading is the owner's Vietnamese, like "Phim Việt Nam" (2026-12-15):
+            // the row stands first on Home with its title showing.
+            title: "Tiếp tục xem".to_string(),
             hub_id: "home.continue".to_string(),
             key: String::new(),
             source: String::new(),
@@ -3127,6 +3183,7 @@ impl Src {
                 })),
             held: self.last.as_ref().map_or_else(Vec::new, |build| build.shelves.iter()
                 .filter(|shelf| !shelf.released()).map(|shelf| (shelf.hub_id.clone(), shelf.key.clone())).collect()),
+            sorts: Vec::new(),
             windows: self.last.as_ref().map_or_else(Vec::new, |build| build.shelves.iter()
                 .filter(|shelf| pages(&shelf.key) && !shelf.released()
                     && (shelf.offset > 0 || shelf.end > HUB_FETCH_COUNT as usize))
@@ -3264,6 +3321,9 @@ pub struct HubRequest {
     /// Every row that holds its cards now (`hub id, key`): a refresh keeps those cards and reads the
     /// others as descriptors.
     held: Vec<(String, String)>,
+    /// This source's libraries' current catalog sorts (section key to PMS sort term), captured
+    /// at the step from the directory: Home's Movies / TV Shows rows follow them.
+    sorts: Vec<(i64, String)>,
     window: Option<Shelf>,
     /// The Continue Watching lane this source holds once the deck is placed on it, and the sections
     /// the user hid: a deck page reads from it, a refresh reloads it at its own offsets.
@@ -3312,7 +3372,7 @@ impl HubRequest {
                 |start, size| client.hub_items_paged(&page.key, start as i64, size as i64),
                 |keys| many_items(client, keys)),
             None => {
-                let mut build = fetch_source(client, self.sid, &self.held)?;
+                let mut build = fetch_source(client, self.sid, &self.held, &self.sorts)?;
                 if let Some((old, hidden)) = &self.lane {
                     // A deck that has moved stays where it is: the lane is read again at its own
                     // offsets, which also brings the progress of its cards up to date.
@@ -3490,6 +3550,8 @@ struct BrowseScope<'a> {
     /// server order (and always for a fixture), which leaves Home exactly as it was.
     order: HomeOrder<&'a [HomeOrderEntry]>,
     live_tv_pinned: bool,
+    /// Each section's current catalog sort term ([`crate::browse::view::DirectoryView::section_sorts`]).
+    sorts: &'a [(ServerId, i64, String)],
     /// Borrowed from the host's one buffer ([`BrowseScope::retained`]), so an idle per-frame step
     /// allocates nothing for it; a standalone fixture owns the keys it read.
     clients: std::borrow::Cow<'a, ClientKeys>,
@@ -3500,7 +3562,7 @@ impl<'a> BrowseScope<'a> {
     /// code only: a production step is handed them ([`BrowseScope::retained`]).
     #[cfg(any(test, feature = "test-support"))]
     fn standalone() -> Self {
-        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, live_tv_pinned: true, clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
+        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, live_tv_pinned: true, sorts: &[], clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
     }
 
     fn retained(directory: crate::stores::browse::DirectoryView<'a>, clients: &'a ClientKeys) -> Self {
@@ -3510,6 +3572,7 @@ impl<'a> BrowseScope<'a> {
             verdicts: directory.source_verdicts(),
             order: directory.home_order(),
             live_tv_pinned: directory.live_tv_pinned(),
+            sorts: directory.section_sorts(),
             clients: std::borrow::Cow::Borrowed(clients),
         }
     }
@@ -3895,6 +3958,9 @@ fn kick_with(gen: u32, adapter: &PmsAdapter, s: &mut Src, scope: &BrowseScope, l
     };
     let Some(mut request) = s.begin_request(key, gen,
         || adapter.next_request.fetch_add(1, Ordering::Relaxed)) else { return None };
+    request.sorts = scope.sorts.iter()
+        .filter(|(sid, _, _)| *sid == request.sid)
+        .map(|(_, section, sort)| (*section, sort.clone())).collect();
     for (window, _, _) in &mut request.windows { window.hidden = hidden_sections(scope, request.sid); }
     if let Some((_, hidden)) = &mut request.lane { *hidden = hidden_sections(scope, request.sid); }
     plx_base::eventlog::log(&format!("hubs: source {} fetching (off-thread)", request.sid.raw()));

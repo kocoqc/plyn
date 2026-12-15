@@ -791,6 +791,15 @@ pub enum QueryEdit {
     FolderOpen { parent: String, title: String },
     /// Back up one folder level of the Folders listing.
     FolderUp,
+    /// The country filter (a tag id), or `None` to clear it. Set only by
+    /// [`QueryEdit::OpenListing`]; the Library menu's filter section clears it. Transient:
+    /// never written to the saved view, unlike the genre it sits beside.
+    Country(Option<String>),
+    /// Open the section's own listing fresh, as Home's "Xem thêm" tile does: the primary
+    /// listing, genre and Unwatched cleared, `country` applied, and `recent` ordering it by
+    /// date added, newest first (a sort the first page restores when the menu is not known
+    /// yet). One edit, so the grid never flashes an intermediate query.
+    OpenListing { recent: bool, country: Option<String> },
 }
 
 #[derive(Clone, Debug)]

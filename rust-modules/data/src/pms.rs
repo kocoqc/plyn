@@ -2550,6 +2550,9 @@ fn with_episode_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
     }
     if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
     if !full.ratings.is_empty() { out.ratings_fetched = true; }
+    // The container's OWN summary (never the episode's), when the
+    // listing stripped it and the header would stand bare.
+    if out.summary.trim().is_empty() { out.summary = full.summary.clone(); }
     out
 }
 
@@ -2578,6 +2581,15 @@ fn needs_format_enrich(card: &PmsMovie) -> bool {
 /// Detail shows IMDb + tomato + popcorn + TMDB). Fewer than the three
 /// pills a poster can show, not yet read from the item's own record,
 /// means providers may be missing.
+/// A card whose listing stripped its summary: the Home header then
+/// shows title/badges with no synopsis under them, while Detail
+/// (About) has the text. Episodes are the visible case.
+fn needs_summary_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && card.summary.trim().is_empty()
+}
+
 fn needs_rating_enrich(card: &PmsMovie) -> bool {
     matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
         && !card.rk.is_empty()
@@ -2599,6 +2611,8 @@ fn with_language_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
     if out.acodec.is_empty() { out.acodec = full.acodec.clone(); }
     if out.audio_channels.is_none() { out.audio_channels = full.audio_channels; }
     if !out.bluray { out.bluray = full.bluray; }
+    if out.summary.trim().is_empty() { out.summary = full.summary.clone(); }
+    if out.aired.is_empty() { out.aired = full.aired.clone(); }
     if out.audio_langs.is_empty() { out.audio_langs = full.audio_langs.clone(); }
     if out.sub_langs.is_empty() { out.sub_langs = full.sub_langs.clone(); }
     if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
@@ -2650,7 +2664,7 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
         let container = matches!(item.kind, KIND_SHOW | KIND_SEASON) && !item.rk.is_empty();
         let episode_facts = container && item.vcodec.is_empty();
         let own_facts = needs_language_enrich(item) || needs_rating_enrich(item)
-            || needs_format_enrich(item);
+            || needs_format_enrich(item) || needs_summary_enrich(item);
         if (episode_facts || own_facts)
             && !wanted.iter().any(|(rk, ..)| rk == &item.rk)
         {
@@ -2680,15 +2694,18 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
                         let ratings = own.as_ref()
                             .map(|m| crate::metadata::ratings_array(m))
                             .unwrap_or_default();
+                        let own_summary = own.as_ref()
+                            .map(|m| m.summary.clone()).unwrap_or_default();
                         let episode = episode_facts
                             .then(|| representative_episode(c, *kind, rk, own))
                             .flatten();
-                        if episode.is_none() && ratings.is_empty() { return None; }
+                        if episode.is_none() && ratings.is_empty() && own_summary.trim().is_empty() { return None; }
                         let mut facts = episode
                             .map(|ep| parse_item(&ep, sid))
                             .unwrap_or_default();
                         // The container's own scores, never the episode's.
                         facts.ratings = ratings;
+                        facts.summary = own_summary;
                         Some((rk.clone(), facts))
                     } else {
                         c.metadata_background(rk)
@@ -5680,6 +5697,19 @@ mod caption_fact_tests {
         assert!(out.bluray);
         assert_eq!(out.sub_langs, ["vie"]);
         assert!(!needs_format_enrich(&out));
+    }
+
+    #[test]
+    fn an_episode_without_a_summary_enriches_it_from_its_record() {
+        let card = row(r#"{"type":"episode","ratingKey":"204","title":"Tập 204",
+            "grandparentTitle":"Phàm Nhân","parentIndex":1,"index":204}"#);
+        assert!(needs_summary_enrich(&card));
+        let full = row(r#"{"type":"episode","ratingKey":"204","title":"Tập 204",
+            "summary":"Hàn Lập đối đầu cường địch.","originallyAvailableAt":"2026-12-12"}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.summary, "Hàn Lập đối đầu cường địch.");
+        assert_eq!(out.aired, "2026-12-12");
+        assert!(!needs_summary_enrich(&out));
     }
 
     #[test]

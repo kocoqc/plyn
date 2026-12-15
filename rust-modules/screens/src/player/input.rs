@@ -272,6 +272,10 @@ pub struct HudState {
     /// UP-from-the-top explicitly dismisses the HUD even while paused; any other player
     /// input clears it. Without this, paused() would force the HUD permanently visible.
     pub dismissed: bool,
+    /// Clean entry (Home Play, owner 2026-12-15): no HUD at all until the first bound
+    /// key/pointer, even while the pipeline loads — `hud_visible` ORs loading in, so a
+    /// zero linger alone still drew title/timeline over the opening frames.
+    pub clean_entry: bool,
     /// Was the transport on screen when this bound key was handled? Sampled by
     /// [`note_fresh_press`](Self::note_fresh_press) before the dismissal is cleared.
     ///
@@ -320,6 +324,7 @@ impl HudState {
         nav: HudNav::HOME,
         until: 0,
         dismissed: false,
+        clean_entry: false,
         visible_at_press: false,
         exit_armed: false,
         back_leaves_at_press: false,
@@ -332,7 +337,16 @@ impl HudState {
     #[inline]
     pub fn visible(&self, ps: &plx_media::route::PlaybackSession, now: u32, is_paused: bool) -> bool {
         // an open section is the transport's own page: it stays up for as long as it is open
-        self.sections.any() || hud_visible(ps, now, self.until, is_paused, self.dismissed)
+        self.sections.any()
+            || (!self.clean_entry && hud_visible(ps, now, self.until, is_paused, self.dismissed))
+    }
+
+    /// Seed a session's HUD from its entry pin: `ms == 0` is clean entry (above).
+    pub fn seed(&mut self, now: u32, ms: u32) {
+        self.clean_entry = ms == 0;
+        if ms > 0 {
+            self.extend(now, ms);
+        }
     }
 
     /// Raise the HUD to at least `now + ms`, never PULLING IN a deadline already further out.
@@ -372,6 +386,7 @@ impl HudState {
         self.exit_armed = false;
         // A bound fresh key un-dismisses the HUD. An UP-hide re-sets the dismissal.
         self.dismissed = false;
+        self.clean_entry = false;
     }
 
     /// Dismiss the transport: it stays down until a bound key (or a segment offer) raises it.
@@ -721,6 +736,22 @@ mod hud_visibility_tests {
         });
         with_state(PlaybackState::Buffering, |ps| {
             assert!(hud_visible(ps, 10_000, 1_000, false, true));
+        });
+    }
+
+    /// Clean entry (Home Play): zero linger must hide the HUD even while loading/paused,
+    /// until the first bound key.
+    #[test]
+    fn clean_entry_hides_the_hud_until_the_first_key() {
+        with_state(PlaybackState::Buffering, |ps| {
+            let mut hud = HudState::IDLE;
+            hud.seed(10_000, 0);
+            assert!(!hud.visible(ps, 10_000, false), "loading must not draw the HUD");
+            assert!(!hud.visible(ps, 10_000, true), "paused must not draw the HUD");
+            hud.note_fresh_press(ps, 11_000, false);
+            assert!(!hud.visible_at_press);
+            hud.extend(11_000, HUD_LINGER_MS);
+            assert!(hud.visible(ps, 11_000, false), "first key raises it");
         });
     }
 

@@ -2040,15 +2040,34 @@ impl Painter {
     /// interpolates exactly only when the corners share an rgb, so give it ONE ink at four alphas,
     /// not four hues.
     pub fn grad4(self, r: Rect, k: [[f32; 4]; 4]) {
+        self.grad4_impl(r, k, false);
+    }
+    /// [`grad4`] with the shared output dither — for a broad, slow alpha gradient that is
+    /// itself the picture's ground (Home's preview-header ink) rather than a corner fade
+    /// over artwork content, where the noise would be grain on a photograph. Undithered,
+    /// that ramp quantised into horizontal treads that travelled as its ink changed
+    /// (owner video, 2026-12-15). Same one-ink-at-four-alphas rule as [`grad4`].
+    pub fn grad4_dithered(self, r: Rect, k: [[f32; 4]; 4]) {
+        self.grad4_impl(r, k, true);
+    }
+    fn grad4_impl(self, r: Rect, k: [[f32; 4]; 4], dithered: bool) {
         if self.declare(r, 17, |data| {
             use frame::backdrop::Value;
             k.record(data);
+            // The dithered twin is a different picture at the same corners, so the
+            // discovery hash must tell them apart.
+            (dithered as u64).record(data);
         }) { return; }
         if self.records() { return; }
         // bind the mapped array to a `let` first — pointers into a temporary would dangle
         let c = k.map(|q| self.c(q));
         let m = self.place(r);
-        plx_gfx::gfx::draw_grad4(
+        let draw = if dithered {
+            plx_gfx::gfx::draw_grad4_dithered
+        } else {
+            plx_gfx::gfx::draw_grad4
+        };
+        draw(
             m.x, m.y, m.w, m.h,
             c[0].as_ptr(),
             c[1].as_ptr(),

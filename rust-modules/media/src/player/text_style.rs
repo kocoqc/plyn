@@ -8,7 +8,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitleForceBottom, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -257,11 +257,23 @@ pub struct FontFace {
 /// Inter Bold's cap height over its em (`1490 / 2048`): the cap height every face is sized to.
 pub const INTER_CAP_EM: f64 = 1490.0 / 2048.0;
 
-// The shipped alternative face (`pkg/subfont-arimo-bold.ttf`, SIL OFL 1.1), read from its OS/2 and
-// head tables; `text_style::tests::subtitle_face_metrics_match_the_shipped_files` reads the file.
+// The shipped alternative faces (`pkg/subfont-*-bold.ttf`, SIL OFL 1.1), read from their OS/2 and
+// head tables; `text_style::tests::subtitle_face_metrics_match_the_shipped_files` reads the files.
 /// Arimo Bold (Arial's metrics): upm 2048, win 2136 + 797, cap height 1409.
 pub const ARIMO_WIN_EM: f64 = (2136.0 + 797.0) / 2048.0;
 pub const ARIMO_CAP_EM: f64 = 1409.0 / 2048.0;
+/// Be Vietnam Pro Bold: upm 1000, win 1261 + 265, cap height 740.
+pub const BE_VIETNAM_PRO_WIN_EM: f64 = (1261.0 + 265.0) / 1000.0;
+pub const BE_VIETNAM_PRO_CAP_EM: f64 = 740.0 / 1000.0;
+/// Roboto Bold: upm 2048, win 1946 + 512, cap height 1456.
+pub const ROBOTO_WIN_EM: f64 = (1946.0 + 512.0) / 2048.0;
+pub const ROBOTO_CAP_EM: f64 = 1456.0 / 2048.0;
+/// Montserrat Bold: upm 1000, win 1109 + 453, cap height 700.
+pub const MONTSERRAT_WIN_EM: f64 = (1109.0 + 453.0) / 1000.0;
+pub const MONTSERRAT_CAP_EM: f64 = 700.0 / 1000.0;
+/// Nunito Bold: upm 1000, win 1077 + 300, cap height 705.
+pub const NUNITO_WIN_EM: f64 = (1077.0 + 300.0) / 1000.0;
+pub const NUNITO_CAP_EM: f64 = 705.0 / 1000.0;
 
 impl FontFace {
     /// The face of a viewer's pick.
@@ -274,7 +286,7 @@ impl FontFace {
                 win_em: INTER_BOLD_WIN_EM,
                 cap_em: INTER_CAP_EM,
                 // the Noto faces were cut for exactly what Inter lacks
-                drawn: Some(Drawn::named(&[], false)),
+                drawn: Some(Drawn::named(&[], true, false)),
             },
             // The television's own UI typeface (`/usr/share/fonts`, webOS 4.x): one 500-weight face
             // whose family record reads "LG Display-Regular", drawn at its own weight. Measured on an
@@ -290,13 +302,43 @@ impl FontFace {
                 cap_em: 711.0 / 1000.0,
                 drawn: None,
             },
-            SubtitleFont::Arimo => FontFace {
-                family: "Arimo",
+            // Removed pick: a saved value is mapped to the default by the preference
+            // reader; anything else reaching here draws the default face.
+            SubtitleFont::Arimo => FontFace::of(SubtitleFont::BeVietnamPro),
+            // Latin and Vietnamese only: a Greek or Cyrillic subtitle falls back letter by letter.
+            SubtitleFont::BeVietnamPro => FontFace {
+                family: "Be Vietnam Pro",
                 bold: true,
-                files: FaceFiles::Bundled(&["subfont-arimo-bold.ttf"]),
-                win_em: ARIMO_WIN_EM,
-                cap_em: ARIMO_CAP_EM,
-                drawn: Some(Drawn::named(&["Hebrew"], false)),
+                files: FaceFiles::Bundled(&["subfont-bevietnampro-bold.ttf"]),
+                win_em: BE_VIETNAM_PRO_WIN_EM,
+                cap_em: BE_VIETNAM_PRO_CAP_EM,
+                drawn: Some(Drawn::named(&[], false, false)),
+            },
+            SubtitleFont::Roboto => FontFace {
+                family: "Roboto",
+                bold: true,
+                files: FaceFiles::Bundled(&["subfont-roboto-bold.ttf"]),
+                win_em: ROBOTO_WIN_EM,
+                cap_em: ROBOTO_CAP_EM,
+                drawn: Some(Drawn::named(&[], true, false)),
+            },
+            // Latin (Vietnamese included) and Cyrillic, no Greek: Greek falls back letter by letter.
+            SubtitleFont::Montserrat => FontFace {
+                family: "Montserrat",
+                bold: true,
+                files: FaceFiles::Bundled(&["subfont-montserrat-bold.ttf"]),
+                win_em: MONTSERRAT_WIN_EM,
+                cap_em: MONTSERRAT_CAP_EM,
+                drawn: Some(Drawn::named(&[], false, false)),
+            },
+            // Latin (Vietnamese included) and Cyrillic, no Greek.
+            SubtitleFont::Nunito => FontFace {
+                family: "Nunito",
+                bold: true,
+                files: FaceFiles::Bundled(&["subfont-nunito-bold.ttf"]),
+                win_em: NUNITO_WIN_EM,
+                cap_em: NUNITO_CAP_EM,
+                drawn: Some(Drawn::named(&[], false, false)),
             },
         }
     }
@@ -321,8 +363,11 @@ pub fn line_spacing_for(scale: f32, font: SubtitleFont) -> f64 {
 /// ([`falls_back`]) rather than leave the pick looking broken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Letters {
-    /// Latin, Greek and Cyrillic: the manifest's `inter` bucket.
+    /// Latin (Vietnamese included): the manifest's `inter` bucket less its Greek and Cyrillic
+    /// languages, which every face but Be Vietnam Pro draws.
     Inter,
+    /// Greek and Cyrillic: the rest of the manifest's `inter` bucket.
+    GreekCyrillic,
     /// The script one bundled Noto face is cut for: its index in [`SCRIPT_LANGUAGES`].
     Script(usize),
     /// Chinese, Japanese and Korean (the manifest's `cjk` bucket): Noto Sans CJK's.
@@ -360,6 +405,11 @@ pub const SCRIPT_LANGUAGES: [(&str, &[&str], &str); 22] = [
 ];
 /// The manifest's `cjk` bucket, by primary subtag, and the line a face is probed with for it.
 const CJK_LANGUAGES: [&str; 3] = ["ja", "zh", "ko"];
+/// The manifest's `inter` bucket languages written in Greek or Cyrillic (ISO 639-1), and the common
+/// letters a face is probed with for them ([`Drawn::of_coverage`]).
+const GREEK_CYRILLIC_LANGUAGES: [&str; 18] =
+    ["el", "av", "ba", "be", "bg", "os", "kv", "ky", "kk", "mk", "ce", "ru", "sr", "tt", "tg", "uk", "cv", "cu"];
+const GREEK_CYRILLIC_SAMPLE: &str = "ΑαΒβΓγΩωАаБбВвГгДдЖжЗзИиКкЛлМмНнОоПпРрСсТтУуФфХхЦцЧчШшЩщЪъЫыЬьЭэЮюЯя";
 const CJK_SAMPLE: &str = "字幕はこう見えます자막";
 /// The manifest's `uncovered` languages: no bundled face draws their script (or, for Mongolian, the
 /// script a subtitle is in cannot be told from the tag), so nothing is said about them.
@@ -376,36 +426,41 @@ pub fn letters_of(tag: &str) -> Option<Letters> {
     if let Some(i) = SCRIPT_LANGUAGES.iter().position(|(_, languages, _)| languages.contains(&code)) {
         return Some(Letters::Script(i));
     }
+    if GREEK_CYRILLIC_LANGUAGES.contains(&code) {
+        return Some(Letters::GreekCyrillic);
+    }
     // every other language of the account catalog is the `inter` bucket's
     let catalogued = plx_plex::plex::languages::LANGUAGES.iter().any(|l| l.code.split('-').next() == Some(code));
     (catalogued && !UNCOVERED_LANGUAGES.contains(&code)).then_some(Letters::Inter)
 }
 
-/// What a face maps past Latin, Greek and Cyrillic (which every face draws): one bit per
-/// [`SCRIPT_LANGUAGES`] entry, and whether it maps Chinese, Japanese and Korean.
+/// What a face maps past Latin (which every face draws): whether it maps Greek and Cyrillic, one
+/// bit per [`SCRIPT_LANGUAGES`] entry, and whether it maps Chinese, Japanese and Korean.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drawn {
     pub scripts: u32,
+    pub greek_cyrillic: bool,
     pub cjk: bool,
 }
 
 impl Drawn {
     /// A face that maps the scripts named (by their [`SCRIPT_LANGUAGES`] names).
-    fn named(scripts: &[&str], cjk: bool) -> Drawn {
+    fn named(scripts: &[&str], greek_cyrillic: bool, cjk: bool) -> Drawn {
         let bits = SCRIPT_LANGUAGES.iter().enumerate().filter(|(_, (name, ..))| scripts.contains(name)).fold(0, |b, (i, _)| b | 1 << i);
-        Drawn { scripts: bits, cjk }
+        Drawn { scripts: bits, greek_cyrillic, cjk }
     }
 
     /// What a face with the cmap `cov` maps, each script probed with its common letters.
     pub fn of_coverage(cov: &plx_base::fontcov::Coverage) -> Drawn {
         let covers = |text: &str| text.chars().all(|c| cov.contains(c as u32));
         let bits = SCRIPT_LANGUAGES.iter().enumerate().filter(|(_, (.., sample))| covers(sample)).fold(0, |b, (i, _)| b | 1 << i);
-        Drawn { scripts: bits, cjk: covers(CJK_SAMPLE) }
+        Drawn { scripts: bits, greek_cyrillic: covers(GREEK_CYRILLIC_SAMPLE), cjk: covers(CJK_SAMPLE) }
     }
 
     pub fn draws(self, letters: Letters) -> bool {
         match letters {
             Letters::Inter => true,
+            Letters::GreekCyrillic => self.greek_cyrillic,
             Letters::Script(i) => self.scripts & (1 << i) != 0,
             Letters::Cjk => self.cjk,
         }
@@ -505,11 +560,20 @@ pub struct TextStyle {
     /// The viewer's typeface pick as it draws ([`drawn_font`]): the family the header's styles name
     /// ([`FontFace::of`]).
     pub font: SubtitleFont,
+    /// The viewer's outline colour pick: the header's `OutlineColour` ([`outline_colour`]).
+    pub outline_tone: SubtitleOutlineTone,
+    /// The viewer's outline thickness pick: the header's `Outline` width.
+    pub outline_width: SubtitleOutlineWidth,
+    /// The viewer's force-to-bottom pick: the header's middle/top styles become bottom ones
+    /// (`text_ass::header`), so a cue converted for the top row draws on the bottom row without
+    /// reconverting it, and toggling the pick restyles the track in place.
+    pub force_bottom: bool,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter }
+        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::BeVietnamPro,
+            outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT, force_bottom: false }
     }
 }
 
@@ -526,6 +590,15 @@ pub fn primary_colour(tone: SubtitleTone) -> String {
     format!("&H00{b:02X}{g:02X}{r:02X}")
 }
 
+/// The header's `OutlineColour` value for `tone` (ASS `&HAABBGGRR`): black at 85% opacity at
+/// the default, so today's header is byte for byte what it was; every other rung is opaque,
+/// a colour the viewer asked to see at full strength.
+pub fn outline_colour(tone: SubtitleOutlineTone) -> String {
+    let [r, g, b] = tone.rgb8();
+    let alpha = if tone == SubtitleOutlineTone::Black { 0x26 } else { 0x00 };
+    format!("&H{alpha:02X}{b:02X}{g:02X}{r:02X}")
+}
+
 impl TextStyle {
     /// The picks as the preferences hold them now.
     pub fn current() -> Self {
@@ -534,6 +607,9 @@ impl TextStyle {
             position: crate::route::subtitle_position(),
             tone: header_tone(crate::player::subtitle_tone()),
             font: drawn_font(crate::route::subtitle_font(), system_face_letters()),
+            outline_tone: crate::route::subtitle_outline_tone(),
+            outline_width: crate::route::subtitle_outline_width(),
+            force_bottom: crate::route::subtitle_force_bottom() == SubtitleForceBottom::On,
         }
     }
 
@@ -544,11 +620,12 @@ impl TextStyle {
     /// A number that differs for every distinct set of picks, so a stored copy is stale exactly
     /// when the header it was built for no longer matches.
     pub fn generation(&self) -> u32 {
-        ((self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
-            * SubtitleTone::LADDER.len() as u32
-            + self.tone.index() as u32)
-            * SubtitleFont::LADDER.len() as u32
-            + self.font.index() as u32
+        let mut generation = self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32;
+        generation = generation * SubtitleTone::LADDER.len() as u32 + self.tone.index() as u32;
+        generation = generation * SubtitleFont::LADDER.len() as u32 + self.font.index() as u32;
+        generation = generation * SubtitleOutlineTone::LADDER.len() as u32 + self.outline_tone.index() as u32;
+        generation = generation * (SubtitleOutlineWidth::MAX_HALVES as u32 + 1) + self.outline_width.halves() as u32;
+        generation * 2 + u32::from(self.force_bottom)
     }
 }
 
@@ -859,9 +936,9 @@ mod tests {
         let style = TextStyle::current();
         crate::route::restore_subtitle_font(before);
         assert_eq!(style.font, SubtitleFont::Inter, "the header, the line spacing and the faces handed libass are Inter's");
-        let read = Some(Drawn { scripts: 0, cjk: false });
+        let read = Some(Drawn { scripts: 0, greek_cyrillic: true, cjk: false });
         assert_eq!(drawn_font(SubtitleFont::LgDisplay, read), SubtitleFont::LgDisplay, "read at boot: the set's own face");
-        assert_eq!(drawn_font(SubtitleFont::Arimo, None), SubtitleFont::Arimo, "a face the package ships is always there");
+        assert_eq!(drawn_font(SubtitleFont::Montserrat, None), SubtitleFont::Montserrat, "a face the package ships is always there");
     }
 
     #[test]
@@ -937,7 +1014,8 @@ mod tests {
         let uncovered: Vec<String> = manifest["uncovered"].as_array().unwrap().iter().flat_map(|u| strings(&u["languages"])).collect();
         assert_eq!(uncovered, UNCOVERED_LANGUAGES);
         for code in strings(&manifest["buckets"]["inter"]) {
-            assert_eq!(letters_of(&code), Some(Letters::Inter), "{code}");
+            let want = if GREEK_CYRILLIC_LANGUAGES.contains(&code.as_str()) { Letters::GreekCyrillic } else { Letters::Inter };
+            assert_eq!(letters_of(&code), Some(want), "{code}");
         }
         // a stream's ISO 639-2 tag, an account's regional one, an unknown one
         let arabic = SCRIPT_LANGUAGES.iter().position(|(s, ..)| *s == "Arabic");
@@ -970,14 +1048,24 @@ mod tests {
                 }
                 FaceFiles::System(_) => {
                     assert_eq!(face.letters(None), None, "unread: nothing known");
-                    let read = Drawn::named(&["Thai"], true);
+                    let read = Drawn::named(&["Thai"], true, true);
                     assert_eq!(face.letters(Some(read)), Some(read), "the reading it is handed");
                     continue;
                 }
             };
             for code in manifest["buckets"]["inter"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()) {
+                // a face that does not draw Greek/Cyrillic (Be Vietnam Pro) is not held to those names:
+                // its letters fall back, which `falls_back` says beside the pick
+                if letters_of(code) == Some(Letters::GreekCyrillic) && !face.letters(None).unwrap().greek_cyrillic {
+                    continue;
+                }
                 let name = plx_plex::plex::languages::label(code);
                 assert!(name.chars().all(|c| c.is_whitespace() || coverage.contains(c as u32)), "{font:?} lacks a letter of {code}'s name {name:?}");
+            }
+            // the Vietnamese faces draw Vietnamese whole, stacked diacritics included
+            if matches!(font, SubtitleFont::BeVietnamPro | SubtitleFont::Roboto | SubtitleFont::Montserrat | SubtitleFont::Nunito) {
+                let viet = "Chẳng cần kỹ xảo, vẫn rõ từng chữ";
+                assert!(viet.chars().all(|c| coverage.contains(c as u32)), "{font:?} lacks a letter of {viet:?}");
             }
             assert_eq!(face.letters(None), Some(Drawn::of_coverage(coverage)), "{font:?}");
         }
@@ -985,10 +1073,14 @@ mod tests {
             let noto = plx_base::fontcov::of_file(&pkg.join("fonts/subs").join(f["file"].as_str().unwrap())).expect("a Noto face");
             assert!(Drawn::of_coverage(&noto).draws(Letters::Script(i)), "{} lacks its own common letters", SCRIPT_LANGUAGES[i].0);
         }
-        assert!(falls_back(SubtitleFont::Arimo, "ara", None) && !falls_back(SubtitleFont::Arimo, "heb", None));
+        assert!(falls_back(SubtitleFont::Montserrat, "ara", None) && falls_back(SubtitleFont::Montserrat, "heb", None));
+        assert!(falls_back(SubtitleFont::Nunito, "ell", None) && !falls_back(SubtitleFont::Nunito, "vie", None));
+        assert!(falls_back(SubtitleFont::BeVietnamPro, "rus", None) && falls_back(SubtitleFont::BeVietnamPro, "ell", None));
+        assert!(!falls_back(SubtitleFont::BeVietnamPro, "vie", None) && !falls_back(SubtitleFont::Roboto, "vie", None));
+        assert!(!falls_back(SubtitleFont::Roboto, "rus", None));
         assert!(falls_back(SubtitleFont::Inter, "jpn", None) && !falls_back(SubtitleFont::Inter, "fin", None));
         assert!(!falls_back(SubtitleFont::LgDisplay, "ara", None), "the television's face, unread, is not claimed");
-        let thai = Some(Drawn::named(&["Thai"], false));
+        let thai = Some(Drawn::named(&["Thai"], true, false));
         assert!(falls_back(SubtitleFont::LgDisplay, "ara", thai) && !falls_back(SubtitleFont::LgDisplay, "tha", thai), "read: what it draws");
         assert!(!falls_back(SubtitleFont::Inter, "", None), "no language, nothing to say");
     }

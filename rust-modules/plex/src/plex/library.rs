@@ -54,6 +54,28 @@ fn sidecar_key_allowed(key: &str) -> bool {
         && ext.len() <= 10 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// The path of [`Client::section_items_query`]: the flat `/all` listing with its sort and
+/// filter terms, or the folder endpoint for one folder level (`parent` only below the root).
+/// The paging window rides both, Start and Size together.
+fn section_items_path(q: &SectionQuery) -> String {
+    if let Some(parent) = q.folder_parent {
+        let mut b = QueryBuilder::new(format!("/library/sections/{}/folder", q.section_key));
+        if let Some(parent) = parent {
+            b = b.str("parent", parent);
+        }
+        return paged_path(&b.build(), PageReq::window(q.start, q.size));
+    }
+    let mut b = QueryBuilder::new(format!("/library/sections/{}/all", q.section_key));
+    if q.include_meta {
+        b = b.int("includeMeta", 1);
+    }
+    b = b.opt_str("sort", q.sort);
+    for (k, v) in q.filters {
+        b = b.str(k, v);
+    }
+    paged_path(&b.build(), PageReq::window(q.start, q.size))
+}
+
 impl Client {
     /// GET /library/sections (D-3: spec-canonical is /library/sections/all; keep the
     /// known-working bare path). Read `.directory[]` for {kind, key}.
@@ -149,16 +171,7 @@ impl Client {
     /// `GET /library/sections/{k}/all?includeMeta=1&sort=…&genre=…` plus the paging window
     /// → `.metadata[]` + `total_size` (+ `.meta` when `include_meta`).
     pub fn section_items_query(&self, q: &SectionQuery) -> Option<MediaContainer> {
-        let mut b = QueryBuilder::new(format!("/library/sections/{}/all", q.section_key));
-        if q.include_meta {
-            b = b.int("includeMeta", 1);
-        }
-        b = b.opt_str("sort", q.sort);
-        for (k, v) in q.filters {
-            b = b.str(k, v);
-        }
-        let path = paged_path(&b.build(), PageReq::window(q.start, q.size));
-        self.get_json(&path)
+        self.get_json(&section_items_path(q))
     }
 
     /// GET /library/sections/{key}/{directory} — a secondary directory: the filter value
@@ -623,6 +636,27 @@ mod tests {
 
     fn terms(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    /// The Folders listing asks the folder endpoint, never `/all`: the root without a `parent`,
+    /// a subfolder with the `parent` value its row's key carried (encoded), the paging window
+    /// on both, and no sort/filter/includeMeta term the endpoint does not take.
+    #[test]
+    fn a_folder_page_asks_the_folder_endpoint_with_its_parent() {
+        let filters = terms(&[("unwatched", "1")]);
+        let root = SectionQuery {
+            section_key: 2, sort: "titleSort", filters: &filters, start: 0, size: 60,
+            include_meta: true, folder_parent: Some(None),
+        };
+        assert_eq!(section_items_path(&root),
+            "/library/sections/2/folder?X-Plex-Container-Start=0&X-Plex-Container-Size=60");
+        let sub = SectionQuery { start: 60, folder_parent: Some(Some("12345")), ..root };
+        assert_eq!(section_items_path(&sub),
+            "/library/sections/2/folder?parent=12345&X-Plex-Container-Start=60&X-Plex-Container-Size=60");
+        let flat = SectionQuery { folder_parent: None, ..root };
+        assert_eq!(section_items_path(&flat),
+            "/library/sections/2/all?includeMeta=1&sort=titleSort&unwatched=1\
+             &X-Plex-Container-Start=0&X-Plex-Container-Size=60");
     }
 
     /// `skipRefresh` is how a background read tells PMS not to run its synchronous refresh (the spec's

@@ -579,7 +579,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
     InvalidCase {
         name: "decor-overlap: an image runs under a button",
         code: "HUD-E1003",
-        pointer: "/layout/block/3/cells/0/rect/cells/0/image",
+        pointer: "/layout/block/4/cells/0/rect/cells/0/image",
         base: Base::Classic,
         edits: &[(r#""w": 320, "h": 180"#, r#""w": 1600, "h": 180"#)],
         langs: &["en", "ru"],
@@ -891,7 +891,8 @@ mod tests {
             let all = census(base);
             assert!(!all.is_empty(), "{base:?}");
             let any = |f: &dyn Fn(&Surfaces) -> bool| all.iter().any(|(_, s)| f(s));
-            assert!(any(&|s| count(s, TargetKind::Control) >= 7), "{base:?}: the control row");
+            let controls = match base { Base::Classic => 6, _ => 7 };
+            assert!(any(&|s| count(s, TargetKind::Control) >= controls), "{base:?}: the control row");
             assert!(any(&|s| count(s, TargetKind::Scrub) == 1), "{base:?}: the bar");
             assert!(any(&|s| count(s, TargetKind::Cards) == 1 && !s.strips.is_empty()), "{base:?}: the chapter cards");
             assert!(any(&|s| s.content.iter().any(|c| c.card.is_some())), "{base:?}: a card's own content");

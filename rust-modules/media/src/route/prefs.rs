@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
+    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleFont, SubtitleFontPref, SubtitleForceBottom, SubtitleForceBottomPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, HdrOverlayBrightness = 1);
+packed_by_index!(SubtitleForceBottom = 0, DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleOutlineTone = 0);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
@@ -152,11 +152,33 @@ impl Packed for SubtitleSize {
     fn from_bits(b: u16) -> Self { SubtitleSize::from_px(b) }
 }
 
+/// Packed as its half-units, so any width round-trips; its seed is the default 2.0's.
+impl Packed for SubtitleOutlineWidth {
+    const SEED: u16 = SubtitleOutlineWidth::DEFAULT.halves();
+    fn to_bits(self) -> u16 { self.halves() }
+    fn from_bits(b: u16) -> Self { SubtitleOutlineWidth::from_halves(b) }
+}
+
 /// Packed by its place on the px ladder; its seed is Low's place, not a literal.
 impl Packed for SubtitlePosition {
     const SEED: u16 = SubtitlePosition::LOW.index() as u16;
     fn to_bits(self) -> u16 { u16::from(self.index()) }
     fn from_bits(b: u16) -> Self { SubtitlePosition::from_index(u8::try_from(b).unwrap_or(u8::MAX)) }
+}
+
+/// The HDR overlay brightness packs as its percentage, not a ladder index: the cell is 16 bits
+/// wide and the value is `0..=100`, so the raw bits are the percent itself. The seed is the
+/// default 75, so a read before any restore is what the install did before the setting existed.
+/// Out of range reads clamp to the ends, never to the default, so a cell a future build widens
+/// still lands on a brightness the viewer can recognise.
+impl Packed for HdrOverlayBrightness {
+    const SEED: u16 = 75;
+    fn to_bits(self) -> u16 {
+        u16::from(self.0)
+    }
+    fn from_bits(b: u16) -> Self {
+        HdrOverlayBrightness(b.min(100) as u8)
+    }
 }
 
 impl Packed for DirectPlayMode {
@@ -290,6 +312,18 @@ live_cell!(
     pub(super) SUBTITLE_FONT: SubtitleFont, "subtitle font preference"
 );
 live_cell!(
+    /// The colour of the outline around client-rendered subtitle text.
+    pub(super) SUBTITLE_OUTLINE_TONE: SubtitleOutlineTone, "subtitle outline colour preference"
+);
+live_cell!(
+    /// The thickness of the subtitle outline, in half-units of the header's ASS width.
+    pub(super) SUBTITLE_OUTLINE_WIDTH: SubtitleOutlineWidth, "subtitle outline width preference"
+);
+live_cell!(
+    /// Whether every subtitle cue is forced to the bottom row, signs included.
+    pub(super) SUBTITLE_FORCE_BOTTOM: SubtitleForceBottom, "subtitle force-bottom preference"
+);
+live_cell!(
     /// The client-rendered subtitle caption's vertical placement. Only the plain-text caption draw
     /// moves with this; image (PGS/VobSub) captions and native ASS/SSA keep their own placement.
     pub(super) SUBTITLE_POSITION: SubtitlePosition, "subtitle position preference"
@@ -382,6 +416,9 @@ live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
+live_setting!(SubtitleOutlineTonePref, SUBTITLE_OUTLINE_TONE, "subtitle outline colour");
+live_setting!(SubtitleOutlineWidthPref, SUBTITLE_OUTLINE_WIDTH, "subtitle outline width");
+live_setting!(SubtitleForceBottomPref, SUBTITLE_FORCE_BOTTOM, "subtitle force bottom");
 live_setting!(HdrOverlayBrightnessPref, HDR_OVERLAY_BRIGHTNESS, "HDR overlay brightness");
 live_setting!(SubtitleTonePref, crate::player::SUBTITLE_TONE, "subtitle tone");
 live_setting!(AudioEnhancementsPref, crate::player::AUDIO_ENHANCEMENTS, "audio enhancements");
@@ -448,6 +485,9 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<SubtitleSizePref>(),
     LiveRow::of::<SubtitlePositionPref>(),
     LiveRow::of::<SubtitleFontPref>(),
+    LiveRow::of::<SubtitleOutlineTonePref>(),
+    LiveRow::of::<SubtitleOutlineWidthPref>(),
+    LiveRow::of::<SubtitleForceBottomPref>(),
     LiveRow::of::<HdrOverlayBrightnessPref>(),
     LiveRow::of::<NextEpisodeModePref>(),
     LiveRow::of::<SkipIntervalPref>(),
@@ -904,6 +944,9 @@ choices! {
     SubtitleSize => SubtitleSizePref,
     SubtitlePosition => SubtitlePositionPref,
     SubtitleFont => SubtitleFontPref,
+    SubtitleOutlineTone => SubtitleOutlineTonePref,
+    SubtitleOutlineWidth => SubtitleOutlineWidthPref,
+    SubtitleForceBottom => SubtitleForceBottomPref,
     SubtitleTone => SubtitleTonePref,
     HdrOverlayBrightness => HdrOverlayBrightnessPref,
 }
@@ -1082,6 +1125,27 @@ pub fn select_subtitle_font(font: SubtitleFont, reply: Option<Sender<bool>>) {
     choose::<SubtitleFontPref>(font, How::Optimistic(reply));
 }
 
+pub fn subtitle_outline_tone() -> SubtitleOutlineTone { SubtitleOutlineTonePref::live() }
+pub fn restore_subtitle_outline_tone(tone: SubtitleOutlineTone) { restore_live::<SubtitleOutlineTonePref>(tone) }
+/// [`select_subtitle_size`] for the caption outline's colour.
+pub fn select_subtitle_outline_tone(tone: SubtitleOutlineTone, reply: Option<Sender<bool>>) {
+    choose::<SubtitleOutlineTonePref>(tone, How::Optimistic(reply));
+}
+
+pub fn subtitle_outline_width() -> SubtitleOutlineWidth { SubtitleOutlineWidthPref::live() }
+pub fn restore_subtitle_outline_width(width: SubtitleOutlineWidth) { restore_live::<SubtitleOutlineWidthPref>(width) }
+/// [`select_subtitle_size`] for the caption outline's thickness.
+pub fn select_subtitle_outline_width(width: SubtitleOutlineWidth, reply: Option<Sender<bool>>) {
+    choose::<SubtitleOutlineWidthPref>(width, How::Optimistic(reply));
+}
+
+pub fn subtitle_force_bottom() -> SubtitleForceBottom { SubtitleForceBottomPref::live() }
+pub fn restore_subtitle_force_bottom(force: SubtitleForceBottom) { restore_live::<SubtitleForceBottomPref>(force) }
+/// [`select_subtitle_size`] for forcing subtitles to the bottom.
+pub fn select_subtitle_force_bottom(force: SubtitleForceBottom, reply: Option<Sender<bool>>) {
+    choose::<SubtitleForceBottomPref>(force, How::Optimistic(reply));
+}
+
 pub fn hdr_overlay_brightness() -> HdrOverlayBrightness { HdrOverlayBrightnessPref::live() }
 pub fn restore_hdr_overlay_brightness(brightness: HdrOverlayBrightness) {
     restore_live::<HdrOverlayBrightnessPref>(brightness)
@@ -1101,7 +1165,7 @@ pub fn hdr_picture(source_hdr: bool, transcoding: bool, remux: bool) -> bool {
 }
 
 /// The RGB multiplier the player's overlay and subtitles are drawn with: `1.0` unless the picture
-/// is HDR (see [`hdr_picture`]), else the viewer's [`HdrOverlayBrightness`] rung. The pure core of
+/// is HDR (see [`hdr_picture`]), else the viewer's [`HdrOverlayBrightness`] percent. The pure core of
 /// [`overlay_gain`], so the rule is testable without a session.
 pub fn overlay_gain_for(source_hdr: bool, transcoding: bool, remux: bool, pick: HdrOverlayBrightness) -> f32 {
     if hdr_picture(source_hdr, transcoding, remux) { pick.factor() } else { 1.0 }

@@ -87,7 +87,7 @@ fn the_pointer_stops_and_the_focus_rects_are_the_compiled_packages() {
     let scrub = Focusable::<TestHost>::place(&page, &player_hud::ELEM_SCRUB, &cx(), At::Drawn).expect("the scrubber places");
     assert_eq!(scrub.rect, want.grab, "the grab band is the package's");
     let tab = Focusable::<TestHost>::place(&page, &player_hud::ELEM_TAB_BASE, &cx(), At::Drawn);
-    assert_eq!(tab.map(|p| p.rect), want.tabs[0], "the Info pill is the package's");
+    assert_eq!(tab.map(|p| p.rect), want.tabs[0], "the tab pill is the package's");
     assert_eq!(row_spec(&page).extent, want.row, "the row group's extent is the package's");
 }
 

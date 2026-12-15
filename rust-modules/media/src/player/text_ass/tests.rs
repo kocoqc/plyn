@@ -1,5 +1,5 @@
 use super::*;
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 const ZW: char = '\u{200B}';
 
@@ -473,6 +473,35 @@ fn header_matches_the_plan() {
     );
     assert!(h.contains("Style: An8,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,580,580,100,-1"));
     assert!(h.contains(",0,0,1,2,0,5,580,580,0,-1\n"), "Middle ignores MarginV");
+}
+
+/// The outline picks are the header's `OutlineColour` and `Outline` width on every style; the
+/// defaults (black at 85%, width 2) are byte for byte the header every build before them drew
+/// (`header_matches_the_plan`), and width 0 is no outline.
+#[test]
+fn header_outline_follows_the_outline_picks() {
+    let red_thin = header(&TextStyle {
+        outline_tone: SubtitleOutlineTone::Red,
+        outline_width: SubtitleOutlineWidth::from_halves(1),
+        ..TextStyle::default()
+    });
+    for line in style_lines(&red_thin) {
+        assert!(line.contains(",&H001A1AE6,&HFF000000,"), "red opaque outline: {line}");
+        assert!(line.contains(",1,0.5,0,"), "BorderStyle 1, Outline 0.5, Shadow 0: {line}");
+    }
+    let none = header(&TextStyle { outline_width: SubtitleOutlineWidth::from_halves(0), ..TextStyle::default() });
+    for line in style_lines(&none) {
+        assert!(line.contains(",1,0,0,"), "no outline: {line}");
+    }
+    let white_thick = header(&TextStyle {
+        outline_tone: SubtitleOutlineTone::White,
+        outline_width: SubtitleOutlineWidth::from_halves(12),
+        ..TextStyle::default()
+    });
+    for line in style_lines(&white_thick) {
+        assert!(line.contains(",&H00FFFFFF,&HFF000000,"), "white outline: {line}");
+        assert!(line.contains(",1,6,0,"), "the thickest outline: {line}");
+    }
 }
 
 #[test]

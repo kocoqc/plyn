@@ -425,5 +425,9 @@
   "settings.subtitle_style.font.inter": "Inter (domyślna)",
   "settings.subtitle_style.font.lg_display": "LG Display (czcionka telewizora)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (w stylu Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (w stylu Arial)",
+  "settings.subtitle_style.font.be_vietnam_pro": "Be Vietnam Pro",
+  "settings.subtitle_style.font.roboto": "Roboto",
+  "settings.subtitle_style.font.montserrat": "Montserrat",
+  "settings.subtitle_style.font.nunito": "Nunito"
 }

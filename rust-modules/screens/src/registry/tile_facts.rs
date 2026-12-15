@@ -21,7 +21,7 @@
 
 use std::os::raw::c_int;
 
-use plx_data::pms::{PmsMovie, KIND_COLLECTION};
+use plx_data::pms::{PmsMovie, KIND_COLLECTION, KIND_FOLDER};
 use plx_ui::caption_policy::CaptionFacts;
 use plx_plex::plex::artwork;
 use plx_ui::tile::{DeckArt, Resume, TileFacts, TileKind};
@@ -53,12 +53,13 @@ pub fn caption_facts(item: &PmsMovie) -> CaptionFacts {
         subtype: (item.kind == KIND_COLLECTION).then(|| item.subtype.clone().unwrap_or_default()),
         is_show: item.kind == 1,
         is_movie: item.kind == 0,
+        is_folder: item.kind == KIND_FOLDER,
         episode: (item.kind == 3).then(|| (
             u32::try_from(item.season_index).unwrap_or(0),
             u32::try_from(item.ep_index).unwrap_or(0),
         )),
         show: (item.kind == 3 || season).then(|| item.show_title.clone()).filter(|show| !show.is_empty()),
-        name_cut: item.kind == KIND_COLLECTION && face_cuts_name(item),
+        name_cut: matches!(item.kind, KIND_COLLECTION | KIND_FOLDER) && face_cuts_name(item),
         ..Default::default()
     }
 }
@@ -206,6 +207,7 @@ fn kind_of(kind: c_int) -> TileKind {
         2 => TileKind::Season,
         3 => TileKind::Episode,
         KIND_COLLECTION => TileKind::Collection,
+        KIND_FOLDER => TileKind::Folder,
         _ => TileKind::Other,
     }
 }

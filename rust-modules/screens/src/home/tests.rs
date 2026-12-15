@@ -7812,7 +7812,7 @@ fn art_that_arrives_at_the_draw_is_not_named_until_it_has_dissolved_in() {
         deliver_hero_art(&view.hero(h).unwrap().item.art);
     }
     // what `draw_page` does at the top of the frame
-    s.backdrop.bind(s.selected_hero(view), s.outgoing_hero(view), s.carousel.as_ref(), s.snap.pos);
+    s.backdrop.bind(s.selected_hero(view).map(|h| h.item), s.outgoing_hero(view).map(|h| h.item), s.carousel.as_ref(), s.snap.pos);
     assert_ne!(s.backdrop.tex.0, 0, "the premise: the art resolved to a texture at the draw");
     assert_eq!(s.backdrop.art.vel, 0.0, "the premise: bind left the reveal spring with no velocity");
     let env = s.env(0.0);
@@ -8286,4 +8286,53 @@ fn recent_channels_row_draws_channel_plates_live_caption_and_places_at_bottom_by
     assert_eq!(label.title.as_deref(), Some(c"On now: Morning Show"));
     let expected_line = plx_ui::fmt::airing_line(plx_ui::fmt::Airing::Tile, 1_000, 4_600, wall).unwrap();
     assert_eq!(label.caption.as_ref().map(|s| s.to_str().unwrap()), Some(expected_line.as_str()));
+}
+
+/// **Home focus preview**: focus resting on a shelf card drives the hero info area (that card's
+/// title, no carousel action row), the backdrop follows after the wash dwell, and focus back on
+/// the hero restores the carousel. The carousel selection itself never moves.
+#[test]
+fn shelf_focus_drives_the_hero_preview_and_the_backdrop_dwells() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_continue_window_for_test(&mut state, &adapter, 12, false);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    assert_eq!(s.rows[0].identity, HomeHubIdentity::ContinueWatching, "premise: the deck heads the page");
+    let carousel = s.carousel.clone();
+    let card = s.item_at(view, 0, 2).expect("the third card").clone();
+    assert_ne!(Some(card.rk.as_str()), carousel.as_ref().map(|(_, rk)| rk.as_str()),
+        "premise: the card is not the carousel hero");
+
+    // The preview is the focused card, immediately; the hero and a heading preview nothing.
+    assert_eq!(s.preview_focus(view, Some(Located::Item(0, 2))).map(|m| m.rk.as_str()), Some(card.rk.as_str()));
+    assert!(s.preview_focus(view, Some(Located::Hero(0))).is_none());
+    assert!(s.preview_focus(view, None).is_none());
+
+    // Drawn: the card's title stands in the hero area and the carousel's Play row does not.
+    let env = s.env(0.0);
+    let drawn = plx_gfx::text::capture_text_runs_for_test(|| {
+        s.draw_hero(view, &env, Painter::recording(), 1.0, Some(Located::Item(0, 2)),
+            &FixtureMeasure, PressRead::default());
+    }).join("\n");
+    assert!(drawn.contains(&card.title), "the preview title is drawn: {drawn:?}");
+    assert!(!drawn.contains("Play"), "no carousel action row under a preview: {drawn:?}");
+
+    // The backdrop identity follows only once focus has dwelled (the wash's own dwell), so a
+    // held key crossing cards does not re-key the art on every card.
+    let key = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[2] });
+    step(&mut s, view, key, &ScreenEvent::Tick(Tick { ms: 1_000, dt_us: 16_000 }));
+    assert!(s.preview_art.is_none(), "no backdrop switch before the dwell");
+    step(&mut s, view, key, &ScreenEvent::Tick(Tick { ms: 1_000 + WASH_DWELL_MS, dt_us: 16_000 }));
+    assert_eq!(s.preview_art.as_ref().map(|(_, rk)| rk.as_str()), Some(card.rk.as_str()),
+        "the backdrop names the dwelled card");
+    assert_eq!(s.carousel, carousel, "the carousel selection never moved");
+
+    // Focus back on the hero: no preview, and the backdrop returns to the carousel at once.
+    let hero = Some(FocusKey { entry: s.entry, elem: HERO_PLAY_ELEM });
+    step(&mut s, view, hero, &ScreenEvent::Tick(Tick { ms: 2_000, dt_us: 16_000 }));
+    assert!(s.preview_art.is_none(), "the backdrop is the carousel's again");
+    assert_eq!(s.carousel, carousel);
 }

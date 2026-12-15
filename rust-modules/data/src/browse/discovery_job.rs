@@ -168,6 +168,7 @@ fn read_source(client: &'static Client, job: SrcJob, want_name: bool) -> (String
                     start: 0,
                     size: 0,
                     include_meta: false,
+                    folder_parent: None,
                 };
                 if let Some(mc) = client.section_items_query(&q) {
                     out.push((k, mc.total_size));

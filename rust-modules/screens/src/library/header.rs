@@ -24,6 +24,7 @@ use plx_ui::page_header::{self, item, HeaderFocus, HeaderItem, HeaderRow, MoreOp
 pub(super) struct FilterKey {
     library: (LibrarySectionIdentity, u32, plx_data::browse::LibraryType),
     genre: Option<String>,
+    country: Option<String>,
     unwatched: bool,
 }
 
@@ -142,6 +143,18 @@ impl LibraryScreen {
     pub(super) fn sort_value<'a, H: LibraryLike>(&self, cx: &Cx<'a, H>) -> &'a str {
         let listing = H::listing(cx);
         let queued = self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action);
+        // A folder listing has no sort: the control wears where the reader is — the folder
+        // being browsed, or the listing's own name at the root. A queued step up names its
+        // destination; a queued drill keeps the current name until it lands (its title is
+        // the pending transaction's, not the listing's to borrow).
+        if listing.library_type() == plx_data::browse::LibraryType::Folders {
+            return match queued {
+                Some(GridAction::FolderUp) => listing.folder_path().iter().rev().nth(1)
+                    .map_or(plx_os::i18n::msg::browse_kind_folders(), |crumb| crumb.title.as_str()),
+                _ => listing.folder_title()
+                    .unwrap_or_else(|| plx_os::i18n::msg::browse_kind_folders()),
+            };
+        }
         let sort = match queued {
             Some(GridAction::Sort { key, .. }) => listing.sorts().iter().find(|sort| &sort.key == key),
             _ => listing.sorts().get(listing.sort_index()),
@@ -153,6 +166,8 @@ impl LibraryScreen {
     /// carry the "312 of 1,284" read-out.
     pub(super) fn filter_active<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> bool {
         let listing = H::listing(cx);
+        // No filter applies in a folder listing, whatever the flat listing kept.
+        if listing.library_type() == plx_data::browse::LibraryType::Folders { return false; }
         let queued = self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action);
         let genre = match queued {
             Some(GridAction::Genre { id }) => id.is_some(),
@@ -162,17 +177,23 @@ impl LibraryScreen {
             Some(GridAction::Unwatched { desired }) => *desired,
             _ => listing.unwatched(),
         };
-        genre || unwatched
+        let country = match queued {
+            Some(GridAction::Country { tag }) => tag.is_some(),
+            _ => listing.country().is_some(),
+        };
+        genre || unwatched || country
     }
 
     /// What a filtered total belongs to: this listing's library and the filter terms it was asked
     /// with. `None` while the listing has no identity or the page no section.
     fn filter_key<H: LibraryLike>(&self, cx: &Cx<'_, H>) -> Option<FilterKey> {
         let listing = H::listing(cx);
+        if listing.library_type() == plx_data::browse::LibraryType::Folders { return None; }
         let (id, section) = (listing.id()?, self.section.clone()?);
         Some(FilterKey {
             library: (section, id.epoch, listing.library_type()),
             genre: listing.genre().map(|genre| genre.id.clone()),
+            country: listing.country().map(str::to_owned),
             unwatched: listing.unwatched(),
         })
     }
@@ -194,7 +215,7 @@ impl LibraryScreen {
             if self.filtered.as_ref().is_some_and(|(held, _)| *held != key) { self.filtered = None; }
             return;
         }
-        if key.genre.is_none() && !key.unwatched {
+        if key.genre.is_none() && key.country.is_none() && !key.unwatched {
             self.unfiltered = Some((key.library, listing.total()));
             self.filtered = None;
         } else {
@@ -243,6 +264,7 @@ impl LibraryScreen {
         self.collections.hash(&mut h);
         self.listing.hash(&mut h);
         self.listed.code().hash(&mut h);
+        for crumb in listing.folder_path() { crumb.title.hash(&mut h); }
         matches!(self.kind, SecKind::Movie).hash(&mut h);
         self.switched.hash(&mut h);
         for section in directory.sections() {
@@ -252,7 +274,7 @@ impl LibraryScreen {
         directory.presentation_order().hash(&mut h);
         for (id, source) in directory.sources() { (id.raw(), source.handle.as_str()).hash(&mut h); }
         (listing.id().map(|id| (id.epoch, id.section, id.query)), listing.sort_index(), listing.sort_desc(),
-            listing.unwatched(), listing.genre().map(|genre| genre.id.as_str()), listing.total(),
+            listing.unwatched(), listing.genre().map(|genre| genre.id.as_str()), listing.country(), listing.total(),
             listing.fetch() == SecFetch::Ready, listing.sorts().len(), self.unfiltered.as_ref().map(|(_, total)| *total),
             self.filtered.as_ref().map(|(_, total)| *total)).hash(&mut h);
         match self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action) {
@@ -260,6 +282,9 @@ impl LibraryScreen {
             Some(GridAction::Unwatched { desired }) => (2u8, *desired).hash(&mut h),
             Some(GridAction::Genre { id }) => (3u8, id.as_deref()).hash(&mut h),
             Some(GridAction::LibraryType(kind)) => (4u8, kind.code()).hash(&mut h),
+            Some(GridAction::FolderOpen { parent, title }) => (5u8, parent.as_str(), title.as_str()).hash(&mut h),
+            Some(GridAction::FolderUp) => 6u8.hash(&mut h),
+            Some(GridAction::Country { tag }) => (7u8, tag.as_deref()).hash(&mut h),
             None => 0u8.hash(&mut h),
         }
         h.finish()

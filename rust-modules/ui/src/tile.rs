@@ -25,6 +25,8 @@ pub enum TileKind {
     Season,
     Episode,
     Collection,
+    /// A folder of the Folders listing: no artwork, no ratingKey, opened by drilling in.
+    Folder,
     Other,
 }
 

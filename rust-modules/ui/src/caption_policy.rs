@@ -132,6 +132,9 @@ pub struct CaptionFacts {
     pub is_show: bool,
     /// A movie: with no year to be known by, its details line says what it is.
     pub is_movie: bool,
+    /// A folder of the Folders listing: its details line's last rung is the kind word, as a
+    /// movie's and a show's are.
+    pub is_folder: bool,
     /// Where a tile came from when that is not the household's own server (a friend's server handle,
     /// on a Search result): credited after the details line, so two servers' copies of one title
     /// read apart. Dropped with the details line under Nothing.
@@ -323,6 +326,8 @@ fn identity_line(f: &CaptionFacts, cx: &LocaleContext) -> Option<String> {
     f.year.filter(|y| *y > 0).map(|y| y.to_string()).or_else(|| {
         if f.episode.is_some() {
             Some(msg::browse_kind_episode_in(cx).to_string())
+        } else if f.is_folder {
+            Some(msg::browse_kind_folder_in(cx).to_string())
         } else if f.is_show {
             Some(msg::browse_kind_show_in(cx).to_string())
         } else {

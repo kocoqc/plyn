@@ -273,11 +273,11 @@ pub mod hero {
     /// Top of Home's action row: Play, the Watchlist disc, Info (the pager follows Info on the row's
     /// centre line). Everything above it on Home is one ladder that grows up from this
     /// line (`landing_hero::home_rows`).
-    pub const HOME_ACTIONS_Y: f32 = 668.0;
+    pub const HOME_ACTIONS_Y: f32 = 432.0;
     /// The Home pager recedes as the Continue Watching shelf gains focus.
     pub const HOME_PAGER_SHELF_ALPHA: f32 = 0.85;
     /// The block above the action row (the hero's one line: an episode label, a resumed movie's
-    /// time left, or an introduced hero's premise) ends this far above [`HOME_ACTIONS_Y`]: 638, the
+    /// time left, or an introduced hero's premise) ends this far above [`HOME_ACTIONS_Y`]: 402, the
     /// board's own number (it is not a rung of `space`).
     pub const HOME_ACTIONS_GAP: f32 = 30.0;
     /// The title's foot stands this far above the block under it.
@@ -322,7 +322,7 @@ pub mod shade {
     /// Where the edge shade begins and reaches full strength down the screen.
     pub const HOME_SIDE_Y: [f32; 2] = [110.0, 405.0];
     /// Strength at the left under the logo, metadata and actions.
-    pub const HOME_SIDE_A: f32 = 0.59;
+    pub const HOME_SIDE_A: f32 = 0.78;
     /// Opacity difference over which the side and shelf shades softly join.
     pub const EDGE_JOIN: f32 = 0.10;
 
@@ -1479,6 +1479,26 @@ pub const ART_BACKDROP_DIM: f32 = 0.55;
 // They tint an icon MASK only — never text, never a surface — so they cannot leak into the rest of
 // the UI. The row's captions and scores use the ordinary TEXT_* tokens, which is the point: the
 // only colour left in the row is the verdict.
+/// A rating pill's ground on a Home poster: `rgba(10,12,16,0.45)` — highly transparent
+/// by the owner's choice, the thin light border carrying the pill's edge over bright art.
+/// The 4K badge (owner's style #3): gold border `#d4a017`, gold bold text `#f5c518`,
+/// translucent dark ground ([`POSTER_BADGE_BG`]).
+pub const GOLD_BADGE_BORDER: [f32; 4] = [0xd4 as f32 / 255.0, 0xa0 as f32 / 255.0, 0x17 as f32 / 255.0, 1.0];
+pub const GOLD_BADGE_TEXT: [f32; 4] = [0xf5 as f32 / 255.0, 0xc5 as f32 / 255.0, 0x18 as f32 / 255.0, 1.0];
+/// Dark ink on the yellow IMDb badge ground ([`GOLD_BADGE_TEXT`] as the fill).
+pub const IMDB_BADGE_INK: [f32; 4] = [0x1a as f32 / 255.0, 0x14 as f32 / 255.0, 0x05 as f32 / 255.0, 1.0];
+/// The TMDB badge gradient (owner's choice #1): `#01b4e4` → `#90cea1`, dark navy ink.
+pub const TMDB_BADGE_TOP: [f32; 4] = [0x01 as f32 / 255.0, 0xb4 as f32 / 255.0, 0xe4 as f32 / 255.0, 1.0];
+pub const TMDB_BADGE_BOT: [f32; 4] = [0x90 as f32 / 255.0, 0xce as f32 / 255.0, 0xa1 as f32 / 255.0, 1.0];
+pub const TMDB_BADGE_INK: [f32; 4] = [0x0d as f32 / 255.0, 0x25 as f32 / 255.0, 0x3f as f32 / 255.0, 1.0];
+/// Tech-badge outline colours (Home info header): BluRay blue, Dolby Vision orange,
+/// codec green, audio grey, language red/green.
+pub const TECH_BLUE: [f32; 4] = [0x3b as f32 / 255.0, 0x82 as f32 / 255.0, 0xf6 as f32 / 255.0, 1.0];
+pub const TECH_ORANGE: [f32; 4] = [0xf5 as f32 / 255.0, 0x7c as f32 / 255.0, 0x1a as f32 / 255.0, 1.0];
+pub const TECH_GREEN: [f32; 4] = [0x22 as f32 / 255.0, 0xc5 as f32 / 255.0, 0x5e as f32 / 255.0, 1.0];
+pub const TECH_GREY: [f32; 4] = [0x9c as f32 / 255.0, 0xa3 as f32 / 255.0, 0xaf as f32 / 255.0, 1.0];
+pub const TECH_RED: [f32; 4] = [0xef as f32 / 255.0, 0x44 as f32 / 255.0, 0x44 as f32 / 255.0, 1.0];
+pub const POSTER_BADGE_BG: [f32; 4] = [10.0 / 255.0, 12.0 / 255.0, 16.0 / 255.0, 0.45];
 /// The ripe tomato's body — `#f5341a`.
 pub const RATING_FRESH: [f32; 4] = RED_500;
 /// The Certified body — `#fab82e`, the same amber as [`RESUME_FILL`]'s stop. The SAME fruit struck in gold rather than a separate seal:

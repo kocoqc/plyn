@@ -159,12 +159,17 @@ mod tests {
     #[test]
     fn a_line_with_a_letter_the_face_lacks_is_refused() {
         let pkg = super::super::rtl::asset_dir();
-        let arimo = pkg.join("subfont-arimo-bold.ttf");
-        assert!(covers(&arimo, "This is how"));
-        assert!(covers(&arimo, "Так будут выглядеть"));
-        assert!(!covers(&arimo, "字幕はこう見えます"));
-        assert!(caption_run(&arimo, 36, "字幕").is_none());
+        let roboto = pkg.join("subfont-roboto-bold.ttf");
+        assert!(covers(&roboto, "This is how"));
+        assert!(covers(&roboto, "Так будут выглядеть"));
+        assert!(!covers(&roboto, "字幕はこう見えます"));
+        assert!(caption_run(&roboto, 36, "字幕").is_none());
         assert!(!covers(&pkg.join("no-such-face.ttf"), "H"));
+        // the Vietnamese faces draw Vietnamese whole, stacked diacritics included
+        for file in ["subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "subfont-montserrat-bold.ttf", "subfont-nunito-bold.ttf"] {
+            assert!(covers(&pkg.join(file), "Chẳng cần kỹ xảo, vẫn rõ từng chữ"), "{file}");
+        }
+        assert!(!covers(&pkg.join("subfont-bevietnampro-bold.ttf"), "Так будут выглядеть"), "no Cyrillic: the caller draws Inter");
     }
 }
 
@@ -178,17 +183,17 @@ mod native_tests {
     #[ignore = "needs the host libass-plx (make libass-host)"]
     fn a_shipped_subtitle_face_renders_a_line() {
         let pkg = super::super::rtl::asset_dir();
-        for file in ["subfont-arimo-bold.ttf"] {
+        for file in ["subfont-bevietnampro-bold.ttf", "subfont-roboto-bold.ttf", "subfont-montserrat-bold.ttf", "subfont-nunito-bold.ttf"] {
             let small = shape(&pkg.join(file), 36, "Hxg").unwrap_or_else(|| panic!("{file} rendered nothing"));
             let large = shape(&pkg.join(file), 72, "Hxg").unwrap();
             assert!(small.w > 20 && small.h > 20 && small.ascent > 0 && small.ascent < small.h, "{file}: {}x{} ascent {}", small.w, small.h, small.ascent);
             assert!(large.w > small.w * 3 / 2, "{file}: twice the em is wider");
             assert!(small.alpha.iter().any(|&a| a > 200), "{file}: solid ink");
         }
-        let run = caption_run(&pkg.join("subfont-arimo-bold.ttf"), 36, "Hxg").expect("a line the face maps is a run");
+        let run = caption_run(&pkg.join("subfont-roboto-bold.ttf"), 36, "Hxg").expect("a line the face maps is a run");
         assert!(run.tex != 0 && run.w > 20 && run.ascent > 0, "{run:?}");
-        assert_eq!(caption_run(&pkg.join("subfont-arimo-bold.ttf"), 36, "Hxg"), Some(run), "a redraw is served from the cache");
+        assert_eq!(caption_run(&pkg.join("subfont-roboto-bold.ttf"), 36, "Hxg"), Some(run), "a redraw is served from the cache");
         assert!(caption_run(&pkg.join("no-such-face.ttf"), 36, "Hxg").is_none(), "a missing file draws nothing (before any upload)");
-        assert!(caption_run(&pkg.join("subfont-arimo-bold.ttf"), 36, "字幕").is_none(), "a letter the face lacks: the caller draws Inter");
+        assert!(caption_run(&pkg.join("subfont-roboto-bold.ttf"), 36, "字幕").is_none(), "a letter the face lacks: the caller draws Inter");
     }
 }

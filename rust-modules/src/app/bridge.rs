@@ -4286,7 +4286,7 @@ pub(crate) fn app_frame_with_tap(app: &mut super::App, tick: Tick, inputs: Vec<I
         playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs, ptr: &mut app.ptr,
                 rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music,
+                theme_music: &mut app.theme_music, running: &mut app.running,
     }, tick, inputs, tap)
 }
 
@@ -5026,16 +5026,31 @@ pub(crate) fn player_overlay_up(d: &Dispatcher<AppHost>) -> bool {
 /// fresh Timing surface starts Opening) — reading only the input owner would see Timing alone and
 /// miss that Tracks' own closing fade must not flash the transport either.
 ///
-/// [`HudPolicy::Hidden`] if ANY such player-overlay surface's kind says so
-/// (`OverlayKind::hud_policy` — today only `OverlayKind::Timing`); otherwise
+/// [`HudPolicy::Hidden`] if ANY such player-overlay surface says so right now
+/// (`PlayerOverlayScreen::hud_policy_now` — the Timing capsule, and the Tracks panel while its
+/// subtitle Style page is showing, so the play HUD never covers the caption being adjusted;
+/// a surface with no instance yet answers by its kind); otherwise
 /// [`HudPolicy::Lifted`] if ANY modal surface is up, a player panel or not (subtitles clear the
 /// transport while something is being read over them — the answer the loop read from
 /// `Dispatcher::surface_up` before the capsule existed); otherwise [`HudPolicy::Normal`]. So a
 /// Tracks(Closing) + Timing(Opening) pair reads `Hidden`, never lifting the captions AND hiding
 /// the transport in one frame.
 pub(crate) fn player_hud_policy(d: &Dispatcher<AppHost>) -> HudPolicy {
-    let hides = |arg: &AppArg| matches!(arg, AppArg::PlayerOverlay(p) if p.kind.hud_policy() == HudPolicy::Hidden);
-    if surface_up(d, hides) {
+    let hides = d.nav.modals.surfaces.iter().any(|s| {
+        s.phase != Phase::Hidden
+            && match &s.entry.arg {
+                AppArg::PlayerOverlay(p) => s
+                    .entry
+                    .inst
+                    .as_ref()
+                    .and_then(|i| i.screen.as_any())
+                    .and_then(|sc| sc.downcast_ref::<plx_screens::player::overlay::PlayerOverlayScreen>())
+                    .map_or(p.kind.hud_policy(), |sc| sc.hud_policy_now())
+                    == HudPolicy::Hidden,
+                _ => false,
+            }
+    });
+    if hides {
         HudPolicy::Hidden
     } else if d.surface_up() {
         HudPolicy::Lifted
@@ -5644,6 +5659,43 @@ pub(crate) fn nav_tab(
         HomeTab::LiveTv => AppArg::LiveTv,
     };
     nav_peer(d, arg, ret);
+}
+
+/// **Home's "Xem thêm" tile**: open section `section` on `sid` as the Library grid, fresh
+/// (`QueryEdit::OpenListing` — `recent` newest first, `country` the Vietnamese row's filter).
+/// The exact section is selected and opened in one addressed commit before the page mounts,
+/// so the grid's first frame is the listing asked for; no remembered Collections/Recommended
+/// child and no preferred-library aim override it, and the visit does not move the preferred
+/// library (`choice: false`). `false` — nothing navigated — when the directory no longer
+/// holds that section, so a stale row refuses instead of dead-ending.
+pub(crate) fn nav_library_see_more(
+    d: &mut Dispatcher<AppHost>, rig: &mut Bridge,
+    sid: plx_plex::plex::ServerId, section: i64, recent: bool, country: Option<String>,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) -> bool {
+    use plx_data::stores::browse::{BrowseCmd, LibraryWork, QueryEdit, SectionAddress};
+    let Some((epoch, kind)) = ({
+        let directory = rig.retained.directory.view();
+        directory.epoch().and_then(|epoch| directory.sections().iter()
+            .find(|candidate| candidate.sid == Some(sid) && candidate.key == section)
+            .map(|candidate| (epoch, candidate.kind)))
+    }) else {
+        return false;
+    };
+    rig.enter_library(kind);
+    let opened = rig.browse_run(BrowseCmd::Addressed {
+        target: SectionAddress { epoch, sid, section },
+        work: LibraryWork::Commit {
+            select: true,
+            choice: false,
+            query: Some(QueryEdit::OpenListing { recent, country }),
+        },
+    });
+    if !opened {
+        return false;
+    }
+    nav_peer(d, AppArg::Library, ret);
+    true
 }
 
 /// **A press on the Home PILL** — from the Library or Search, or on Home itself.

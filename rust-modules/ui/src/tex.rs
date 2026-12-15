@@ -410,11 +410,12 @@ pub fn render_area() -> usize {
 /// **The split is by PAYLOAD SIZE, because the cost is.** The class is not "what the picture is
 /// for" — the cache has never known that — it is how long `glTexImage2D` plus the `warm_tex`
 /// that follows it takes, which scales with the texels. The images this app decodes fall in two
-/// clear groups: a 250x375 poster is ≈375 KB; a hero logo is requested at 600x240 with
-/// `minSize=1`, which COVERS rather than fits, so a 1:1 source decodes to 600x600 ≈1.44 MB; and a
-/// 1280x720 backdrop is ≈3.7 MB. 1 MiB sits in the gap, so the threshold is not a tuned number:
-/// it is a line drawn through empty space, and every poster-sized image is a poster take.
-pub const RESIDENCY_BYTES: usize = 1 << 20;
+/// clear groups: a 500x750 poster (twice the tile, for the 4K upscale) is ≈1.5 MB; a hero logo
+/// is requested at 600x240 with `minSize=1`, which COVERS rather than fits, so a 1:1 source
+/// decodes to 600x600 ≈1.44 MB; and a 1280x720 backdrop is ≈3.7 MB. 2 MiB sits in the gap
+/// between the poster/logo group and backdrops, so the threshold is not a tuned number: it is
+/// a line drawn through empty space, and every poster-sized image is a poster take.
+pub const RESIDENCY_BYTES: usize = 2 << 20;
 
 fn class_for(decoded_bytes: usize) -> Class {
     if decoded_bytes > RESIDENCY_BYTES {
@@ -1700,7 +1701,7 @@ mod tests {
     /// The class split is by decoded byte size, and a large image takes the frame to itself.
     #[test]
     fn a_large_image_uploads_on_a_frame_of_its_own() {
-        assert_eq!(class_for(375 * 1024), Class::Poster);
+        assert_eq!(class_for(500 * 750 * 4), Class::Poster, "a 2x poster is still a poster take");
         assert_eq!(class_for(1280 * 720 * 4), Class::Residency);
 
         let big = |k: u32| PosterReady {

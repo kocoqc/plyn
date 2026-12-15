@@ -58,17 +58,19 @@
 //! | pair | class | package, state, slot, language | GPU_ACTIVE | cost |
 //! | --- | --- | --- | --- | --- |
 //! | 1 | compact | reference, an episode, Discs, en | 3.72 | 13, 4, 102912, 838253 |
-//! | 2 | compact | classic, an episode, Up Next, nl | 5.44 | 10, 9, 256120, 978752 |
-//! | 3 | compact | classic, an episode, Up Next, pl | 5.50 | 10, 9, 215064, 985088 |
+//! | 2 | compact | classic, an episode, Up Next, nl | 5.44 | 9, 8, 256120, 972544 |
+//! | 3 | compact | classic, an episode, Up Next, pl | 5.50 | 9, 8, 215064, 973056 |
 //! | 4 | one section | reference Chapters, an episode, Discs, en (ten strip cards, scrolled) | 5.15 | 55, 25, 963712, 1274323 |
-//! | 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, scrolled) | 5.18 | 25, 16, 1306368, 919296 |
-//! | 6 | one section | classic Info, an episode, Discs, be | 7.02 | 10, 14, 230400, 1395492 |
+//! | 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, scrolled) | 5.18 | 24, 15, 1306368, 913088 |
+//! | 6 | one section | classic Info, an episode, Discs, be | 7.02 | 9, 13, 230400, 1386084 |
 //! | 7 | two sections | reference Chapters and Info, an episode, Discs, en (ten strip cards, scrolled) | 5.17 | 62, 32, 970944, 1592851 |
 //!
 //! PR8's other runs stand and are under every ceiling (English; `earlier_runs_stand_and_are_within_their_class`
-//! asserts their cost): classic's film with chapters (4.33; 9, 6, 49152, 945408), classic's episode with no
-//! chapters (4.17; 10, 5, 81920, 942912), the reference's film (3.73; 11, 4, 81280, 838253) and classic's Info in
-//! English (6.84; 10, 14, 230400, 1383936). None draws a strip.
+//! asserts their cost): classic's film with chapters (4.33; 8, 5, 49152, 939200), classic's episode with no
+//! chapters (4.17; 9, 4, 81920, 936704), the reference's film (3.73; 11, 4, 81280, 838253) and classic's Info in
+//! English (6.84; 9, 13, 230400, 1377728). None draws a strip. (Classic's costs are recomputed since its Info
+//! pill folded into More; the GPU figures were measured with the pill drawn, so each classic state now costs
+//! strictly less than the frame the television ran.)
 //!
 //! **What this does not know.** Not every one of the 420 rows was run: a row below a ceiling is admitted because
 //! it costs no more, in each term, than the states the television did run, not because it was run itself. The
@@ -97,15 +99,15 @@ use super::{codes, Finding};
 /// **Compact, draw ops: 13**, from the reference's compact episode with chapters, Discs slot, English (pair 1 of
 /// the television's seven; all eleven languages tie, and classic's compact states are 9 to 10).
 pub const MAX_COMPACT_DRAW_OPS: usize = 13;
-/// **Compact, glyph runs: 9**, from classic's Up Next, an episode, Dutch (pair 2; the count does not move with
+/// **Compact, glyph runs: 8**, from classic's Up Next, an episode, Dutch (pair 2; the count does not move with
 /// the language, all eleven tie, and a film ties too).
-pub const MAX_COMPACT_GLYPH_RUNS: usize = 9;
+pub const MAX_COMPACT_GLYPH_RUNS: usize = 8;
 /// **Compact, texture bytes: 256120**, from classic's Up Next, an episode, Dutch (pair 2): the still is 16:9 and
 /// as wide as the Next pill, which follows its label, so Dutch's 337 x 190 is the largest of the eleven
 /// (English's 243 x 137 is 133164).
 pub const MAX_COMPACT_TEXTURE_BYTES: u64 = 256_120;
-/// **Compact, blended px: 985088**, from classic's Up Next, an episode, Polish (pair 3; only Polish attains it).
-pub const MAX_COMPACT_BLENDED_PX: u64 = 985_088;
+/// **Compact, blended px: 973056**, from classic's Up Next, an episode, Polish (pair 3; only Polish attains it).
+pub const MAX_COMPACT_BLENDED_PX: u64 = 973_056;
 
 /// **One section, draw ops: 55**, from the reference's Chapters, an episode, Discs slot, English (pair 4; all
 /// eleven languages tie): the strip priced at ten cards, four ops each, and the rest of the state.
@@ -117,9 +119,9 @@ pub const MAX_ONE_SECTION_GLYPH_RUNS: usize = 25;
 /// eleven languages tie): seven strip cards of 288 x 162 at 4 bytes, and no discs: while a section is open
 /// classic's transport bands are off (`when: "!sections"`).
 pub const MAX_ONE_SECTION_TEXTURE_BYTES: u64 = 1_306_368;
-/// **One section, blended px: 1395492**, from classic's Info, Discs slot, Belarusian (pair 6, the costliest state
-/// on the television at 7.02 M GPU cycles a frame; only Belarusian attains it, English is 1383936).
-pub const MAX_ONE_SECTION_BLENDED_PX: u64 = 1_395_492;
+/// **One section, blended px: 1386084**, from classic's Info, Discs slot, Belarusian (pair 6, the costliest state
+/// on the television at 7.02 M GPU cycles a frame; only Belarusian attains it, English is 1377728).
+pub const MAX_ONE_SECTION_BLENDED_PX: u64 = 1_386_084;
 
 /// **Two sections, draw ops: 62**, from the reference's Chapters and Info, an episode, Discs slot, English (pair
 /// 7, the only two-section package; all eleven languages tie).
@@ -454,11 +456,11 @@ mod tests {
     /// scroll 0 (nine and six cards: 5.09, 5.10, 4.87) are not the priced count and are not here.
     const PAIRS: [Pair; 7] = [
         Pair { n: 1, package: "reference", state: "compact", slot: "discs", lang: "en", gpu: 3.72, cards: None, cost: [13, 4, 102_912, 838_253] },
-        Pair { n: 2, package: "classic", state: "compact", slot: "up_next", lang: "nl", gpu: 5.44, cards: None, cost: [10, 9, 256_120, 978_752] },
-        Pair { n: 3, package: "classic", state: "compact", slot: "up_next", lang: "pl", gpu: 5.50, cards: None, cost: [10, 9, 215_064, 985_088] },
+        Pair { n: 2, package: "classic", state: "compact", slot: "up_next", lang: "nl", gpu: 5.44, cards: None, cost: [9, 8, 256_120, 972_544] },
+        Pair { n: 3, package: "classic", state: "compact", slot: "up_next", lang: "pl", gpu: 5.50, cards: None, cost: [9, 8, 215_064, 973_056] },
         Pair { n: 4, package: "reference", state: "chapters", slot: "discs", lang: "en", gpu: 5.15, cards: Some(10), cost: [55, 25, 963_712, 1_274_323] },
-        Pair { n: 5, package: "classic", state: "chapters", slot: "discs", lang: "en", gpu: 5.18, cards: Some(7), cost: [25, 16, 1_306_368, 919_296] },
-        Pair { n: 6, package: "classic", state: "info", slot: "discs", lang: "be", gpu: 7.02, cards: None, cost: [10, 14, 230_400, 1_395_492] },
+        Pair { n: 5, package: "classic", state: "chapters", slot: "discs", lang: "en", gpu: 5.18, cards: Some(7), cost: [24, 15, 1_306_368, 913_088] },
+        Pair { n: 6, package: "classic", state: "info", slot: "discs", lang: "be", gpu: 7.02, cards: None, cost: [9, 13, 230_400, 1_386_084] },
         Pair { n: 7, package: "reference", state: "chapters+info", slot: "discs", lang: "en", gpu: 5.17, cards: Some(10), cost: [62, 32, 970_944, 1_592_851] },
     ];
 
@@ -517,10 +519,10 @@ mod tests {
 
     /// PR8's runs that stand (English, GPU_ACTIVE in M cycles a frame): the cost they were measured at.
     const EARLIER: [(&str, &str, &str, f32, [u64; 4]); 4] = [
-        ("classic", "compact,movie", "discs", 4.33, [9, 6, 49_152, 945_408]),
-        ("classic", "compact,no-chapters", "discs", 4.17, [10, 5, 81_920, 942_912]),
+        ("classic", "compact,movie", "discs", 4.33, [8, 5, 49_152, 939_200]),
+        ("classic", "compact,no-chapters", "discs", 4.17, [9, 4, 81_920, 936_704]),
         ("reference", "compact,movie", "discs", 3.73, [11, 4, 81_280, 838_253]),
-        ("classic", "info,movie", "discs", 6.84, [10, 14, 230_400, 1_383_936]),
+        ("classic", "info,movie", "discs", 6.84, [9, 13, 230_400, 1_377_728]),
     ];
 
     #[test]
@@ -666,7 +668,7 @@ mod tests {
         let compiled = english(CLASSIC);
         assert_eq!(lint.costs.len(), compiled.states().len(), "one line per state");
         let film = lint.costs.iter().find(|l| (l.state.as_str(), l.slot) == ("compact,movie", "discs")).expect("the film's line");
-        assert_eq!((film.class, film.cost.blended_px, film.ceiling.blended_px), (Class::Compact, 945_408, MAX_COMPACT_BLENDED_PX));
+        assert_eq!((film.class, film.cost.blended_px, film.ceiling.blended_px), (Class::Compact, 939_200, MAX_COMPACT_BLENDED_PX));
         assert!(film.over.is_empty(), "the film is a measured state: {film:?}");
         assert!(lint.costs.iter().any(|l| l.class == Class::OneSection) && lint.costs.iter().all(|l| l.lang.as_deref() == Some("en")));
     }

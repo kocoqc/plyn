@@ -209,6 +209,20 @@ const INK_FEATHER: f32 = 2.0;
 /// fallback's painted box (descenders included) ends on the same line on the Hero rung, with its
 /// baseline `type_lift` above it; on Compact and Card the baseline itself is on the foot, because a
 /// logo's bottom edge and a baseline are the same optical line. Overflow is upward and is paint, never layout.
+/// The drawn size of a logo at a FIXED rung, snapped to whole pixels. [`fit`]'s constant-area
+/// solve is fractional, so a bottom-anchored logo landed at a fractional y and a fractional
+/// size, and swapping posters shimmered the mark by sub-pixel steps (owner video, 2026-12-15:
+/// the header text and badges shook while the backdrop stood still). Rounding costs under a
+/// pixel of aspect. [`LogoRung::Custom`] is a live transform (the trailer shrink) and keeps
+/// its fractional size — snapping a moving scale would step it.
+fn snapped(rung: LogoRung, w: f32, h: f32) -> (f32, f32) {
+    if matches!(rung, LogoRung::Custom { .. }) {
+        (w, h)
+    } else {
+        (w.round(), h.round())
+    }
+}
+
 pub fn place(band: Rect, w: f32, h: f32, align: HAlign) -> Rect {
     let x = match align {
         HAlign::Left | HAlign::Start => band.x,
@@ -252,7 +266,9 @@ fn title_paint_h(tv: &TextView<'_>, rung: LogoRung, band_w: f32, measure: &dyn M
 pub fn draw_title(p: Painter, rung: LogoRung, title: &str, band: Rect, align: HAlign, measure: &dyn Measure) {
     let tv = title_text(rung, title).h(align.resolve(title)).with_measure(measure);
     let h = title_paint_h(&tv, rung, band.w, measure);
-    tv.draw(p, Rect::new(band.x, band.y + band.h - type_lift(rung) - h, band.w, h));
+    // Whole-pixel y: the measured height is fractional, and a fractional anchor shimmers
+    // between posters (see `snapped`).
+    tv.draw(p, Rect::new(band.x, (band.y + band.h - type_lift(rung) - h).round(), band.w, h));
 }
 
 /// The title band itself: the item's clearLogo if it has resolved, else its title as text. Owning
@@ -296,14 +312,16 @@ impl<'a> HeroLogo<'a> {
         let align = self.align.resolve(self.title);
         if let Some((_, sw, sh)) = crate::tex::logo_src(self.sid, self.logo) {
             let (w, h) = fit(self.rung, sw, sh, band.w);
+            let (w, h) = snapped(self.rung, w, h);
             return place(band, w, h, align);
         }
         let fallback = title_text(self.rung, self.title).h(align).with_measure(measure);
         let h = title_paint_h(&fallback, self.rung, band.w, measure);
         let (left, right) = fallback.ink_span(band);
-        // the box includes the descenders, so it ends on the foot exactly as a logo's does
+        // the box includes the descenders, so it ends on the foot exactly as a logo's does;
+        // y on a whole pixel, as `draw` places the run
         let lift = type_lift(self.rung);
-        Rect::new(left, band.y + band.h - lift - h, right - left, h + lift)
+        Rect::new(left, (band.y + band.h - lift - h).round(), right - left, h + lift)
     }
 
     /// Draw into `band` — `band.w` is the column the logo is contained to, `band.y + band.h` the
@@ -319,8 +337,9 @@ impl<'a> HeroLogo<'a> {
         let fallback_h = title_paint_h(&fallback, self.rung, band.w, measure);
         if let Some((tex, sw, sh)) = crate::tex::logo_src(self.sid, self.logo) {
             let (w, h) = fit(self.rung, sw, sh, band.w);
-            // NOT pixel-snapped: a logo is SCALED content, and the crispness contract snaps
-            // 1:1-texel content only (see the note above `theme.rs`'s size ladder).
+            // Whole-pixel size at a fixed rung (`snapped`): the fractional solve shimmered
+            // by sub-pixel steps between posters. A live `Custom` transform stays fractional.
+            let (w, h) = snapped(self.rung, w, h);
             p.tex(tex, place(band, w, h, align), 0.0, theme::hero::INK_PRIMARY);
             return;
         }
@@ -344,13 +363,25 @@ impl<'a> HeroLogo<'a> {
             crate::placeholder::ink(p, crate::placeholder::Reason::HeroLogoText, self.logo, theme::hero::INK_PRIMARY)
         };
         title_text_inked(self.rung, self.title, ink).h(align).with_measure(measure)
-            .draw(p, Rect::new(band.x, band.y + band.h - type_lift(self.rung) - fallback_h, band.w, fallback_h));
+            .draw(p, Rect::new(band.x, (band.y + band.h - type_lift(self.rung) - fallback_h).round(), band.w, fallback_h));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_rung_logo_lands_on_whole_pixels_and_a_live_transform_does_not() {
+        // Owner video, 2026-12-15: header text/badges shook between posters. The fractional
+        // constant-area solve put the bottom-anchored mark at a fractional y/size.
+        let (w, h) = fit(Hero, 1500.0, 300.0, 900.0);
+        let (sw, sh) = snapped(Hero, w, h);
+        assert_eq!((sw.fract(), sh.fract()), (0.0, 0.0), "fixed rung: whole pixels");
+        assert!((sw - w).abs() <= 0.5 && (sh - h).abs() <= 0.5, "under a pixel of aspect");
+        let live = LogoRung::lerp(Hero, Compact, 0.5);
+        assert_eq!(snapped(live, w, h), (w, h), "a live transform keeps its fractional size");
+    }
 
     #[test]
     fn wide_logos_do_not_grow_to_the_old_height_floor() {

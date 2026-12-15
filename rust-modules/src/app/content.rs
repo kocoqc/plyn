@@ -927,10 +927,23 @@ fn home_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, request: 
                 other => bridge::nav_tab(app.pages, app.bridge, other, None, Some(ret)),
             }
         }
-        HomeReq::Play { sid, rk, resume_ns } =>
-            return activate_home_item(app, source, entry, sid, &rk, Some(resume_ns), ret, now),
+        HomeReq::Play { sid, rk, resume_ns, clean } =>
+            return activate_home_item(app, source, entry, sid, &rk, Some(resume_ns),
+                if clean { 0 } else { HUD_LINGER_MS }, ret, now),
         HomeReq::Detail { sid, rk } =>
-            return activate_home_item(app, source, entry, sid, &rk, None, ret, now),
+            return activate_home_item(app, source, entry, sid, &rk, None, HUD_LINGER_MS, ret, now),
+        HomeReq::SeeMore { sid, section, recent, country } => {
+            // The country tag is the row key's own, digits only; anything else is a stale
+            // or forged request and refuses rather than filtering by a made-up term.
+            if country.as_deref().is_some_and(|tag|
+                tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_digit())) {
+                return AppCommandOutcome::Refused;
+            }
+            if !bridge::nav_library_see_more(app.pages, app.bridge, sid, section, recent, country, Some(ret)) {
+                return AppCommandOutcome::Refused;
+            }
+        }
+
         HomeReq::ItemMenu { sid, rk } => {
             let snapshot = app.bridge.hubs_snapshot();
             let Some(item) = home_item(snapshot.view(), sid, &rk)
@@ -2846,7 +2859,8 @@ fn home_menu_from_deck(ret: &ReturnState<u32, PageMemory>) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn activate_home_item(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, entry: EntryId,
-    sid: plx_plex::plex::ServerId, rk: &str, resume_ns: Option<i64>, ret: ReturnState<u32, PageMemory>, now: u32,
+    sid: plx_plex::plex::ServerId, rk: &str, resume_ns: Option<i64>, hud_ms: u32,
+    ret: ReturnState<u32, PageMemory>, now: u32,
 ) -> plx_machine::machine::AppCommandOutcome {
     let snapshot = app.bridge.hubs_snapshot();
     let Some(mut item) = home_item(snapshot.view(), sid, rk).cloned() else {
@@ -2859,7 +2873,7 @@ fn activate_home_item(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, ent
     let _ = (source, entry);
     let from_deck = home_menu_from_deck(&ret);
     unsafe { activate_deck_card(&mut app.player.session, &mut app.adapters.player, &item, from_deck,
-        resume_ns.is_some(), HUD_LINGER_MS, Some(ret), &mut app.pages, &mut app.bridge,
+        resume_ns.is_some(), hud_ms, Some(ret), &mut app.pages, &mut app.bridge,
         &mut app.menu_play_await, now); }
     plx_machine::machine::AppCommandOutcome::Completed
 }

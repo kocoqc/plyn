@@ -5661,6 +5661,43 @@ pub(crate) fn nav_tab(
     nav_peer(d, arg, ret);
 }
 
+/// **Home's "Xem thêm" tile**: open section `section` on `sid` as the Library grid, fresh
+/// (`QueryEdit::OpenListing` — `recent` newest first, `country` the Vietnamese row's filter).
+/// The exact section is selected and opened in one addressed commit before the page mounts,
+/// so the grid's first frame is the listing asked for; no remembered Collections/Recommended
+/// child and no preferred-library aim override it, and the visit does not move the preferred
+/// library (`choice: false`). `false` — nothing navigated — when the directory no longer
+/// holds that section, so a stale row refuses instead of dead-ending.
+pub(crate) fn nav_library_see_more(
+    d: &mut Dispatcher<AppHost>, rig: &mut Bridge,
+    sid: plx_plex::plex::ServerId, section: i64, recent: bool, country: Option<String>,
+    ret: Option<ReturnState<u32, PageMemory>>,
+) -> bool {
+    use plx_data::stores::browse::{BrowseCmd, LibraryWork, QueryEdit, SectionAddress};
+    let Some((epoch, kind)) = ({
+        let directory = rig.retained.directory.view();
+        directory.epoch().and_then(|epoch| directory.sections().iter()
+            .find(|candidate| candidate.sid == Some(sid) && candidate.key == section)
+            .map(|candidate| (epoch, candidate.kind)))
+    }) else {
+        return false;
+    };
+    rig.enter_library(kind);
+    let opened = rig.browse_run(BrowseCmd::Addressed {
+        target: SectionAddress { epoch, sid, section },
+        work: LibraryWork::Commit {
+            select: true,
+            choice: false,
+            query: Some(QueryEdit::OpenListing { recent, country }),
+        },
+    });
+    if !opened {
+        return false;
+    }
+    nav_peer(d, AppArg::Library, ret);
+    true
+}
+
 /// **A press on the Home PILL** — from the Library or Search, or on Home itself.
 ///
 /// Every other pill drops focus into the page it opens (a tab mint seats the first element and

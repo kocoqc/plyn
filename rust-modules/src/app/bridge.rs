@@ -4286,7 +4286,7 @@ pub(crate) fn app_frame_with_tap(app: &mut super::App, tick: Tick, inputs: Vec<I
         playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs, ptr: &mut app.ptr,
                 rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music,
+                theme_music: &mut app.theme_music, running: &mut app.running,
     }, tick, inputs, tap)
 }
 

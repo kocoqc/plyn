@@ -1982,6 +1982,8 @@ pub enum LoopReq {
     /// BACK at a root the platform owns (Home, the FIRST consent question): hand the screen to
     /// the television. Retires with the Navigation root rule (phase 12).
     BackAtRoot,
+    /// Home's exit confirmation answered Thoát: end the process (the loop's `running`).
+    ExitApp,
     /// Privacy & data → Delete all local data, confirmed: erase, sign out, land on sign-in.
     /// Retires when Session owns the sign-in (phase 6).
     DeleteAllLocalData,

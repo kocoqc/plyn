@@ -282,7 +282,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             adapters, menu_play_await,
             playback: &mut super::playback::LivePlaybackResources,
             repause_at, refresh_hubs, ptr,
-            rec, boot_initial, theme_music };
+            rec, boot_initial, theme_music, running };
         let (_word, tree_report) = if let Some(results) = supplied {
             let mut stores = std::collections::BTreeSet::new();
             for (address, _) in &results {
@@ -622,7 +622,7 @@ fn publish_resources(app: &mut App, fr: &mut Frame) {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             fr.now, &mut report);
         fr.underlay_moving |= report.underlay_moving;
     }
@@ -3563,6 +3563,9 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             }
             // `ps` is threaded rather than read from a global (lane D's lab gate: `player::diag`
             // has taken a `&PlaybackSession` since phase 9, and `lab::request_upload` with it).
+            plx_screens::registry::LoopReq::ExitApp => {
+                *resources.running = false;
+            }
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {
                 crate::lab::request_upload("menu", &resources.player.session, &resources.adapters.player);
             }
@@ -8360,7 +8363,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             32, &mut report);
         assert_eq!(app.pages.frame_index(), turn, "continuation is not another frame");
         assert!(report.steps_post <= plx_ui::dispatch::MAX_STEPS_POST);
@@ -8434,7 +8437,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         playback: &mut super::playback::LivePlaybackResources,
                         repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                         ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                        theme_music: &mut app.theme_music },
+                        theme_music: &mut app.theme_music, running: &mut app.running },
                     now, &mut report, &mut passive);
                 assert_eq!((passive.ticks, passive.focus, passive.states, passive.presents, passive.done), (1,1,1,1,1),
                     "the passive caller survives owned recording and the POST continuation");
@@ -8590,7 +8593,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             32, &mut report);
         assert_eq!(report.steps_post, plx_ui::dispatch::MAX_STEPS_POST);
         assert_eq!(super::super::bridge::player(&app.pages).unwrap().hud.until,

@@ -3077,7 +3077,7 @@ where
                 // overlay opening on this page's own stack changes the input owner and must not
                 // be mistaken for a new origin.
                 page.origin = self.player_origin.take();
-                page.hud.extend(cx.tick.ms, self.player_hud_ms.take().unwrap_or(crate::player::input::HUD_LINGER_MS));
+                page.hud.seed(cx.tick.ms, self.player_hud_ms.take().unwrap_or(crate::player::input::HUD_LINGER_MS));
                 page.publish();
                 Box::new(page)
             }

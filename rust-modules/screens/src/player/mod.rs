@@ -866,7 +866,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                 self.scrub = Scrub::IDLE;
                 self.up_next.reset();
                 self.row.drop_strip();
-                self.hud.extend(*now, *hud_ms);
+                self.hud.seed(*now, *hud_ms);
                 Self::repair_focus(fx, self.rest_group());
                 self.publish();
                 Handled::Yes
@@ -1205,6 +1205,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                         self.back_cursor(crate::registry::BackCursorChange::Wake, fx);
                         self.end_jump_gesture();
                         self.hud.dismissed = false;
+                        self.hud.clean_entry = false;
                         self.hud.extend(input.at.ms, input::HUD_LINGER_MS);
                         self.publish();
                         Handled::Yes

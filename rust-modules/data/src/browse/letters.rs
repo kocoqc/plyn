@@ -145,6 +145,9 @@ impl SecState {
     /// so it compares in place, and it is the one place a list is picked: every reader goes
     /// through it, so nothing has to remember to swap a list back.
     pub(super) fn shown_letters(&self) -> Option<&Arc<Vec<(String, i64)>>> {
+        if self.library_type == super::LibraryType::Folders {
+            return None;
+        }
         let (unwatched, genre) = self.applied_terms();
         let gen = self.key_gen(unwatched);
         if self.letters_for.as_ref().is_some_and(|key| key.is(None, None, unwatched, genre, gen)) {
@@ -164,6 +167,10 @@ impl SecState {
     /// Is a letters read owed: the list is not current, and a failed read of THIS key is not
     /// holding the next one back?
     pub(super) fn letters_owed(&self) -> bool {
+        // A folder listing has no title order for letters to land on: no rail, no read.
+        if self.library_type == super::LibraryType::Folders {
+            return false;
+        }
         if self.letters_current() {
             return false;
         }

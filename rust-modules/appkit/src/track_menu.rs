@@ -120,7 +120,7 @@
 //! single track stays open, and popping it lands on that track's direct row.
 use plx_data::metadata;
 use plx_data::metadata::sub_layout::{self, LangId, OtherLang, RowTarget, SubModel, SubRow};
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitleForceBottom, SubtitlePosition, SubtitleSize, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::geom::IndexElem;
 use plx_machine::machine::{Canon, GroupId};
@@ -219,16 +219,18 @@ pub enum StyleField {
     Font,
     Outline,
     OutlineWidth,
+    ForceBottom,
 }
 
 impl StyleField {
-    pub const ALL: [StyleField; 6] = [
+    pub const ALL: [StyleField; 7] = [
         StyleField::Size,
         StyleField::Position,
         StyleField::Color,
         StyleField::Font,
         StyleField::Outline,
         StyleField::OutlineWidth,
+        StyleField::ForceBottom,
     ];
 
     fn ordinal(self) -> u32 {
@@ -244,6 +246,7 @@ impl StyleField {
             Self::Font => "font",
             Self::Outline => "outline",
             Self::OutlineWidth => "outline_width",
+            Self::ForceBottom => "force_bottom",
         }
     }
 
@@ -256,6 +259,7 @@ impl StyleField {
             Self::Font => msg::widgets_tracks_style_font(),
             Self::Outline => msg::widgets_tracks_outline(),
             Self::OutlineWidth => msg::widgets_tracks_outline_width(),
+            Self::ForceBottom => msg::widgets_tracks_force_bottom(),
         }
     }
 
@@ -270,6 +274,7 @@ impl StyleField {
             Self::Outline => SubtitleOutlineTone::LADDER.len(),
             // every half unit from no outline to the widest
             Self::OutlineWidth => (SubtitleOutlineWidth::MAX_HALVES + 1) as usize,
+            Self::ForceBottom => SubtitleForceBottom::LADDER.len(),
         }
     }
 
@@ -282,6 +287,7 @@ impl StyleField {
             Self::Font => subtitle_font_label(SubtitleFont::from_index(i as u8)).into(),
             Self::Outline => subtitle_outline_tone_label(SubtitleOutlineTone::from_index(i as u8)).into(),
             Self::OutlineWidth => subtitle_outline_width_label(SubtitleOutlineWidth::from_halves(i as u16)),
+            Self::ForceBottom => subtitle_force_bottom_label(SubtitleForceBottom::from_index(i as u8)).into(),
         }
     }
 }
@@ -595,6 +601,8 @@ pub struct TrackCore {
     outline_tone: SubtitleOutlineTone,
     /// The caption outline thickness the Outline width rows read out and check.
     outline_width: SubtitleOutlineWidth,
+    /// The force-to-bottom pick the Style row reads out and checks.
+    force_bottom: SubtitleForceBottom,
     /// What the television's own face draws, as the host captured it
     /// (`plx_media::player::text_style::system_face_letters`): what the font note says of LG Display.
     /// `None` says nothing of that face.
@@ -739,6 +747,8 @@ pub enum TrackCommit {
     SubtitleOutlineTone(SubtitleOutlineTone),
     /// The caption's outline thickness (`route::select_subtitle_outline_width`).
     SubtitleOutlineWidth(SubtitleOutlineWidth),
+    /// Force subtitles to the bottom (`route::select_subtitle_force_bottom`).
+    SubtitleForceBottom(SubtitleForceBottom),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -1168,6 +1178,7 @@ impl TrackCore {
             StyleField::Font => self.font.index() as usize,
             StyleField::Outline => self.outline_tone.index() as usize,
             StyleField::OutlineWidth => self.outline_width.halves() as usize,
+            StyleField::ForceBottom => self.force_bottom.index() as usize,
         }
     }
 
@@ -1179,7 +1190,7 @@ impl TrackCore {
             // these over the film and reads how far they have moved it, not a named rung
             StyleField::Size => subtitle_size_percent_label(self.size),
             StyleField::Position => subtitle_gap_percent_label(self.position),
-            StyleField::Color | StyleField::Font | StyleField::Outline | StyleField::OutlineWidth => {
+            StyleField::Color | StyleField::Font | StyleField::Outline | StyleField::OutlineWidth | StyleField::ForceBottom => {
                 field.rung_label(self.current_rung(field))
             }
         }
@@ -1193,7 +1204,9 @@ impl TrackCore {
         match field {
             StyleField::Size | StyleField::Position | StyleField::Font => self.renderer != SubRenderer::Text,
             StyleField::Outline | StyleField::OutlineWidth => self.renderer == SubRenderer::Image,
-            StyleField::Color => false,
+            // Force-to-bottom reaches every renderer the client draws (text, styled, image);
+            // a burned-in subtitle is not this panel's to move and shows no Style page lock.
+            StyleField::Color | StyleField::ForceBottom => false,
         }
     }
 
@@ -1659,6 +1672,7 @@ impl TrackMenuState {
             font,
             outline_tone: plx_media::route::subtitle_outline_tone(),
             outline_width: plx_media::route::subtitle_outline_width(),
+            force_bottom: plx_media::route::subtitle_force_bottom(),
             system_face,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -2119,6 +2133,14 @@ impl TrackMenuState {
                 self.outline_width = width;
                 TrackCommit::SubtitleOutlineWidth(width)
             }
+            StyleField::ForceBottom => {
+                let force = if by > 0 { SubtitleForceBottom::On } else { SubtitleForceBottom::Off };
+                if force == self.force_bottom {
+                    return TrackOk::Inert;
+                }
+                self.force_bottom = force;
+                TrackCommit::SubtitleForceBottom(force)
+            }
         };
         // the row reads out its new value: refreshed in place, scroll and focus kept
         if self.menu.top().is_some() {
@@ -2178,6 +2200,14 @@ impl TrackMenuState {
                 }
                 self.outline_width = width;
                 TrackCommit::SubtitleOutlineWidth(width)
+            }
+            StyleField::ForceBottom => {
+                let force = SubtitleForceBottom::from_index(rung as u8);
+                if force == self.force_bottom {
+                    return TrackOk::Inert;
+                }
+                self.force_bottom = force;
+                TrackCommit::SubtitleForceBottom(force)
             }
         };
         // the page's checkmark moves: refreshed in place, scroll and focus kept
@@ -2595,6 +2625,15 @@ pub fn subtitle_outline_tone_label(tone: SubtitleOutlineTone) -> &'static str {
 
 /// An outline thickness as the style rows read it out: its ASS units, one decimal ("2.0" at
 /// the default, "0" for no outline).
+/// The force-to-bottom pick as the style rows read it out.
+pub fn subtitle_force_bottom_label(force: SubtitleForceBottom) -> &'static str {
+    if force.is_on() {
+        plx_os::i18n::msg::widgets_toggle_on()
+    } else {
+        plx_os::i18n::msg::widgets_toggle_off()
+    }
+}
+
 pub fn subtitle_outline_width_label(width: SubtitleOutlineWidth) -> String {
     let units = width.units();
     if units == 0.0 { "0".to_string() } else { format!("{units:.1}") }
@@ -5611,6 +5650,7 @@ mod focus_tests {
             font: SubtitleFont::Inter,
             outline_tone: SubtitleOutlineTone::Black,
             outline_width: SubtitleOutlineWidth::DEFAULT,
+            force_bottom: SubtitleForceBottom::Off,
             system_face: None,
             renderer: SubRenderer::Text,
             takes_colour: true,

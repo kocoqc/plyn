@@ -24,6 +24,7 @@ use plx_ui::page_header::{self, item, HeaderFocus, HeaderItem, HeaderRow, MoreOp
 pub(super) struct FilterKey {
     library: (LibrarySectionIdentity, u32, plx_data::browse::LibraryType),
     genre: Option<String>,
+    country: Option<String>,
     unwatched: bool,
 }
 
@@ -176,7 +177,11 @@ impl LibraryScreen {
             Some(GridAction::Unwatched { desired }) => *desired,
             _ => listing.unwatched(),
         };
-        genre || unwatched
+        let country = match queued {
+            Some(GridAction::Country { tag }) => tag.is_some(),
+            _ => listing.country().is_some(),
+        };
+        genre || unwatched || country
     }
 
     /// What a filtered total belongs to: this listing's library and the filter terms it was asked
@@ -188,6 +193,7 @@ impl LibraryScreen {
         Some(FilterKey {
             library: (section, id.epoch, listing.library_type()),
             genre: listing.genre().map(|genre| genre.id.clone()),
+            country: listing.country().map(str::to_owned),
             unwatched: listing.unwatched(),
         })
     }
@@ -209,7 +215,7 @@ impl LibraryScreen {
             if self.filtered.as_ref().is_some_and(|(held, _)| *held != key) { self.filtered = None; }
             return;
         }
-        if key.genre.is_none() && !key.unwatched {
+        if key.genre.is_none() && key.country.is_none() && !key.unwatched {
             self.unfiltered = Some((key.library, listing.total()));
             self.filtered = None;
         } else {
@@ -268,7 +274,7 @@ impl LibraryScreen {
         directory.presentation_order().hash(&mut h);
         for (id, source) in directory.sources() { (id.raw(), source.handle.as_str()).hash(&mut h); }
         (listing.id().map(|id| (id.epoch, id.section, id.query)), listing.sort_index(), listing.sort_desc(),
-            listing.unwatched(), listing.genre().map(|genre| genre.id.as_str()), listing.total(),
+            listing.unwatched(), listing.genre().map(|genre| genre.id.as_str()), listing.country(), listing.total(),
             listing.fetch() == SecFetch::Ready, listing.sorts().len(), self.unfiltered.as_ref().map(|(_, total)| *total),
             self.filtered.as_ref().map(|(_, total)| *total)).hash(&mut h);
         match self.pending.grid().filter(|(target, _)| target.matches(listing)).map(|(_, action)| action) {
@@ -278,6 +284,7 @@ impl LibraryScreen {
             Some(GridAction::LibraryType(kind)) => (4u8, kind.code()).hash(&mut h),
             Some(GridAction::FolderOpen { parent, title }) => (5u8, parent.as_str(), title.as_str()).hash(&mut h),
             Some(GridAction::FolderUp) => 6u8.hash(&mut h),
+            Some(GridAction::Country { tag }) => (7u8, tag.as_deref()).hash(&mut h),
             None => 0u8.hash(&mut h),
         }
         h.finish()

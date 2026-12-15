@@ -456,13 +456,25 @@ pub enum SearchReq {
 /// Bounded actions emitted by the owned Home page. Item identity is always server-scoped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeReq {
-    Play { sid: plx_plex::plex::ServerId, rk: String, resume_ns: i64 },
+    /// Play/resume `rk`. `clean` is the header Play button's entry (owner,
+    /// 2026-12-15): straight into the film, no HUD or menu shown on entry
+    /// (a key still raises the HUD as before). A poster's own press keeps
+    /// the transport's usual linger.
+    Play { sid: plx_plex::plex::ServerId, rk: String, resume_ns: i64, clean: bool },
     Detail { sid: plx_plex::plex::ServerId, rk: String },
     ItemMenu { sid: plx_plex::plex::ServerId, rk: String },
     /// BACK from the shelves: fold to the hero and seat the engine in its remembered hero group.
     FoldToHero,
     Account,
     Tab(HomeTab),
+    /// OK on a shelf's trailing "Xem thêm" tile: open the full listing behind that row — the
+    /// Library grid of section `section` on `sid`, opened fresh (`QueryEdit::OpenListing`):
+    /// `recent` orders it by date added, newest first (a Recently Added row, the Vietnamese
+    /// row), and `country` is the country tag id the listing filters by (the Vietnamese row's
+    /// own, from its hub key), `None` for the whole library. The application validates the
+    /// section against the retained directory before it navigates, so a stale row refuses
+    /// rather than dead-ending.
+    SeeMore { sid: plx_plex::plex::ServerId, section: i64, recent: bool, country: Option<String> },
 }
 
 /// Stable top-strip destinations; availability changes presentation, never identity.

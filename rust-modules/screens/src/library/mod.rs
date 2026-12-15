@@ -1177,6 +1177,7 @@ impl LibraryScreen {
             GridAction::FolderOpen { parent, title } =>
                 plx_data::stores::browse::QueryEdit::FolderOpen { parent, title },
             GridAction::FolderUp => plx_data::stores::browse::QueryEdit::FolderUp,
+            GridAction::Country { tag } => plx_data::stores::browse::QueryEdit::Country(tag),
         }));
         if let Some(target) = selected {
             let query = query.filter(|(address, _)| *address == target).map(|(_, edit)| edit);
@@ -1445,6 +1446,10 @@ impl LibraryScreen {
                     QueryEdit::FolderOpen { parent, title } =>
                         GridAction::FolderOpen { parent: parent.clone(), title: title.clone() },
                     QueryEdit::FolderUp => GridAction::FolderUp,
+                    QueryEdit::Country(tag) => GridAction::Country { tag: tag.clone() },
+                    // An opening is committed to the store by the application before this
+                    // page mounts; it is never queued as a grid edit of the page's own.
+                    QueryEdit::OpenListing { .. } => return Handled::No,
                 };
                 if matches!(&action, GridAction::Unwatched { desired } if *desired == H::listing(cx).unwatched())
                     && self.pending.section().is_none() && self.address(cx) == Some(target)

@@ -9955,6 +9955,66 @@ pub fn rating_group(
     })
 }
 
+/// **The IMDb mark** (owner's mockup, 2026-12-15): a yellow rounded-rectangle badge
+/// carrying dark bold "IMDb" text — the provider's own shape, not a star. Height is the
+/// caller's mark box, so it stands in the same row as the tomato and the audience mark;
+/// width follows the word. Returns the drawn width.
+pub fn imdb_badge_w(h: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
+    measure.width_str("IMDb", badge_text_size(h), true) + h * 0.55
+}
+
+/// Badge word size follows the badge height (owner's reference proportions:
+/// ~34x18 badge, tiny bold word inside).
+fn badge_text_size(h: f32) -> i32 {
+    (h * 0.72).round() as i32
+}
+
+pub fn imdb_badge(p: Painter, x: f32, cy: f32, h: f32,
+    measure: &dyn plx_machine::machine::Measure) -> f32 {
+    let w = imdb_badge_w(h, measure);
+    let r = Rect::new(x, cy - h * 0.5, w, h);
+    p.rrect(r, 5.0, 5.0, theme::GOLD_BADGE_TEXT);
+    if let Ok(text) = std::ffi::CString::new("IMDb") {
+        crate::label::Label::new(text.as_ptr(), badge_text_size(h), theme::IMDB_BADGE_INK)
+            .bold().h(crate::label::HAlign::Center).draw(p, r);
+    }
+    w
+}
+
+/// **The audience mark** (owner's mockup, 2026-12-15): a gold circle carrying a gold
+/// bold "m", square in the caller's mark box like the tomato beside it.
+pub fn audience_mark(p: Painter, x: f32, cy: f32, d: f32) {
+    let r = Rect::new(x, cy - d * 0.5, d, d);
+    p.rring(r, d * 0.5, 2.0, theme::GOLD_BADGE_TEXT);
+    if let Ok(text) = std::ffi::CString::new("m") {
+        crate::label::Label::new(text.as_ptr(), badge_text_size(d), theme::GOLD_BADGE_TEXT)
+            .bold().h(crate::label::HAlign::Center).draw(p, r);
+    }
+}
+
+/// **The TMDB mark** (owner's choice #1, 2026-12-15): a small rounded badge with the
+/// `#01b4e4` → `#90cea1` gradient carrying dark navy bold "TMDB" text, the same height
+/// as the IMDb badge beside it. Returns the drawn width.
+pub fn tmdb_badge_w(h: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
+    measure.width_str("TMDB", tmdb_text_size(h), true) + h * 0.18
+}
+
+fn tmdb_text_size(h: f32) -> i32 {
+    (badge_text_size(h) as f32 * 0.8).round() as i32
+}
+
+pub fn tmdb_badge(p: Painter, x: f32, cy: f32, h: f32,
+    measure: &dyn plx_machine::machine::Measure) -> f32 {
+    let w = tmdb_badge_w(h, measure);
+    let r = Rect::new(x, cy - h * 0.5, w, h);
+    p.rect(r, 5.0, theme::TMDB_BADGE_TOP, theme::TMDB_BADGE_BOT, 0.0);
+    if let Ok(text) = std::ffi::CString::new("TMDB") {
+        crate::label::Label::new(text.as_ptr(), tmdb_text_size(h), theme::TMDB_BADGE_INK)
+            .bold().h(crate::label::HAlign::Center).draw(p, r);
+    }
+    w
+}
+
 #[cfg(test)]
 #[test]
 fn rating_group_measures_each_run_once_and_returns_its_drawn_width() {
@@ -9981,6 +10041,60 @@ fn rating_group_measures_each_run_once_and_returns_its_drawn_width() {
     assert!((drawn - expected).abs() < 0.001);
     assert_eq!(measure.0.get(), runs, "the draw must not repeat its entire measurement walk");
     plx_gfx::text::take_measure_fault();
+}
+
+#[cfg(test)]
+#[test]
+fn imdb_and_audience_marks_match_the_owner_mockup() {
+    let _serial = plx_base::testlock::serial();
+    let m = LegacyMeasure;
+    // IMDb: a yellow rounded-rectangle badge carrying dark "IMDb" text, wider than
+    // tall, no star icon.
+    let mut icons = Vec::new();
+    let mut texts = Vec::new();
+    let mut drawn_w = 0.0f32;
+    let fills = crate::draw_census::capture_rrects(|| {
+        texts = crate::draw_census::capture_text(|| {
+            icons = crate::draw_census::capture_icons(|| {
+                drawn_w = imdb_badge(Painter::recording(), 10.0, 50.0, 28.0, &m);
+            });
+        });
+    });
+    assert!((drawn_w - imdb_badge_w(28.0, &m)).abs() < 0.5, "drawn width is measured width");
+    assert!(icons.is_empty(), "no star icon: {icons:?}");
+    assert!(texts.iter().any(|(t, _)| t == "IMDb"), "badge text: {texts:?}");
+    assert_eq!(fills.len(), 1, "one badge ground: {fills:?}");
+    let badge = fills[0].rect;
+    assert!(badge.w > badge.h, "wider than tall: {badge:?}");
+    assert!((badge.h - 28.0).abs() < 0.5, "keeps the mark height: {badge:?}");
+    assert!((badge.y + badge.h * 0.5 - 50.0).abs() < 0.5, "centred on cy: {badge:?}");
+    assert!(fills[0].col[0] > 0.9 && fills[0].col[1] > 0.7 && fills[0].col[2] < 0.2,
+        "yellow ground: {:?}", fills[0].col);
+    assert!((imdb_badge_w(28.0, &m) - badge.w).abs() < 0.5, "measured width is drawn width");
+
+    // Audience: a gold circle carrying a gold "m", square like the other marks.
+    let mut texts = Vec::new();
+    let rings = crate::draw_census::capture_rings(|| {
+        texts = crate::draw_census::capture_text(|| {
+            audience_mark(Painter::recording(), 10.0, 50.0, 28.0);
+        });
+    });
+    assert!(texts.iter().any(|(t, _)| t == "m"), "m text: {texts:?}");
+    assert_eq!(rings.len(), 1, "one circle: {rings:?}");
+    assert!((rings[0].0.w - 28.0).abs() < 0.5 && (rings[0].0.h - 28.0).abs() < 0.5, "{rings:?}");
+
+    // TMDB: gradient badge carrying navy "TMDB" text, wider than tall, no icon.
+    let mut icons = Vec::new();
+    let mut drawn_w = 0.0f32;
+    let texts = crate::draw_census::capture_text(|| {
+        icons = crate::draw_census::capture_icons(|| {
+            drawn_w = tmdb_badge(Painter::recording(), 10.0, 50.0, 28.0, &m);
+        });
+    });
+    assert!(icons.is_empty(), "no icon: {icons:?}");
+    assert!(texts.iter().any(|(t, _)| t == "TMDB"), "badge text: {texts:?}");
+    assert!(drawn_w > 28.0, "wider than tall: {drawn_w}");
+    assert!((drawn_w - tmdb_badge_w(28.0, &m)).abs() < 0.5);
 }
 
 #[cfg(test)]

@@ -125,6 +125,7 @@ mod tests {
             ratings: vec![crate::metadata::Rating {
                 art: crate::metadata::RatingArt::TomatoFresh, value: 9.0, critic: true,
             }],
+            ratings_fetched: true,
             versions: vec![crate::pms::MediaVersion {
                 id: plx_plex::plex::MediaId(3082), kbps: 25_200, resolution: "4k".into(),
                 vcodec: "hevc".into(), size: i64::MAX, hdr: true, ..Default::default()

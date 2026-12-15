@@ -3344,27 +3344,37 @@ impl HomeScreen {
         self.draw_play_button(view, item, env, p, focus, measure, press);
     }
 
+    /// Whether `item` stands in the Continue Watching row — the only
+    /// row the Play pill may stand for (owner, 2026-12-15).
+    fn in_deck(&self, view: HubsView<'_>, item: &PmsMovie) -> bool {
+        self.rows.iter()
+            .position(|r| r.identity == HomeHubIdentity::ContinueWatching)
+            .and_then(|row| self.hub(view, row))
+            .is_some_and(|hub| hub.items.iter().any(|m| m.sid == item.sid && m.rk == item.rk))
+    }
+
     /// The header's lone Play button (owner, 2026-12-15): the old slide's
     /// pill — play icon, remaining time while resuming, inline progress —
-    /// standing alone under the synopsis for the title the header names, on
-    /// Continue Watching and every other row alike. No bookmark, no Info,
-    /// no dots. It crossfades with the header copy by the painter's alpha
-    /// and never transforms except its own focus pop.
+    /// standing alone under the synopsis for the title the header names,
+    /// on Continue Watching ONLY; every row below it draws no pill.
+    /// No bookmark, no Info, no dots. It crossfades with the header copy
+    /// by the painter's alpha and never transforms except its focus pop.
     fn draw_play_button(&self, view: HubsView<'_>, item: &PmsMovie, env: &Env, p: Painter,
         focus: Option<Located>, measure: &dyn Measure,
         press: plx_machine::machine::PressRead<u32>) {
         let _ = focus;
+        if self.play_item(view).is_none() { return; }
         // Crossfade with the header copy ([`PreviewFade`]): the outgoing
         // poster's pill (its remaining time, its width) fades out as the
         // incoming one's fades in, at the same fixed place.
         let (previous, prev_a, cur_a) = self.preview_fade.alphas(item);
         if let Some(prev) = previous.filter(|_| prev_a > 0.01)
             .and_then(|id| self.item_by_identity(view, id))
-            .filter(|prev| Self::playable(prev))
+            .filter(|prev| Self::playable(prev) && self.in_deck(view, prev))
         {
             self.draw_play_pill(prev, env, p.alpha(prev_a), measure, press);
         }
-        if cur_a > 0.01 && Self::playable(item) {
+        if cur_a > 0.01 && Self::playable(item) && self.in_deck(view, item) {
             self.draw_play_pill(item, env, p.alpha(cur_a), measure, press);
         }
     }

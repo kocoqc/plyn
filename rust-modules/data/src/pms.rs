@@ -226,6 +226,12 @@ pub struct PmsMovie {
     /// (`enrich_cards`); empty means "not fetched yet", never "no scores".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ratings: Vec<crate::metadata::Rating>,
+    /// `ratings` came from the item's own metadata record (enrich), so a
+    /// sparse array is the server's whole answer, not a listing's
+    /// truncated one — a hub row can carry a partial `Rating[]` (IMDb
+    /// alone) while Detail shows four providers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ratings_fetched: bool,
 }
 
 // Remote derive keeps the field rules in one place while allowing non-inlined trait entry
@@ -2542,7 +2548,8 @@ fn with_episode_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
         out.sub_langs = full.sub_langs.clone();
         out.bluray = full.bluray;
     }
-    if out.ratings.is_empty() { out.ratings = full.ratings.clone(); }
+    if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
+    if !full.ratings.is_empty() { out.ratings_fetched = true; }
     out
 }
 
@@ -2555,14 +2562,27 @@ fn needs_language_enrich(card: &PmsMovie) -> bool {
         && card.audio_langs.is_empty() && card.sub_langs.is_empty()
 }
 
-/// A card whose listing carried no `Rating[]`: hub listings strip the
-/// array, leaving only the flat rating/audience pair, so a film whose
-/// Detail shows IMDb + tomato + popcorn + TMDB badges only two of them
-/// on its Home poster (the tomato is the one that goes missing).
+/// A movie/episode card whose listing carried no media facts: some hub
+/// rows (a curated list like Santa's Nice List) strip `Media` entirely,
+/// so the header shows no 4K/codec/audio badges at all.
+fn needs_format_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && (card.vcodec.is_empty() || card.video_resolution.is_none()
+            || card.audio_channels.is_none())
+}
+
+/// A card whose listing carried no full `Rating[]`: hub listings strip
+/// the array, leaving only the flat rating/audience pair, or carry a
+/// truncated array (IMDb alone on a Continue Watching card whose
+/// Detail shows IMDb + tomato + popcorn + TMDB). Fewer than the three
+/// pills a poster can show, not yet read from the item's own record,
+/// means providers may be missing.
 fn needs_rating_enrich(card: &PmsMovie) -> bool {
     matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
         && !card.rk.is_empty()
-        && card.ratings.is_empty()
+        && !card.ratings_fetched
+        && card.ratings.len() < 3
 }
 
 /// Fill only the language/score facts a card lacks from its full
@@ -2571,9 +2591,20 @@ fn needs_rating_enrich(card: &PmsMovie) -> bool {
 /// alike; scores are the full `Rating[]` array).
 fn with_language_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
     let mut out = card.clone();
+    // Format facts the listing stripped, filled from the own record.
+    if out.video_resolution.is_none() { out.video_resolution = full.video_resolution.clone(); }
+    if !out.hdr { out.hdr = full.hdr; }
+    if !out.dolby_vision { out.dolby_vision = full.dolby_vision; }
+    if out.vcodec.is_empty() { out.vcodec = full.vcodec.clone(); }
+    if out.acodec.is_empty() { out.acodec = full.acodec.clone(); }
+    if out.audio_channels.is_none() { out.audio_channels = full.audio_channels; }
+    if !out.bluray { out.bluray = full.bluray; }
     if out.audio_langs.is_empty() { out.audio_langs = full.audio_langs.clone(); }
     if out.sub_langs.is_empty() { out.sub_langs = full.sub_langs.clone(); }
-    if out.ratings.is_empty() { out.ratings = full.ratings.clone(); }
+    if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
+    // `full` is the item's own metadata record: its array, sparse or
+    // not, is the whole answer.
+    out.ratings_fetched = true;
     out
 }
 
@@ -2618,7 +2649,8 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int, bool, bool)>| {
         let container = matches!(item.kind, KIND_SHOW | KIND_SEASON) && !item.rk.is_empty();
         let episode_facts = container && item.vcodec.is_empty();
-        let own_facts = needs_language_enrich(item) || needs_rating_enrich(item);
+        let own_facts = needs_language_enrich(item) || needs_rating_enrich(item)
+            || needs_format_enrich(item);
         if (episode_facts || own_facts)
             && !wanted.iter().any(|(rk, ..)| rk == &item.rk)
         {
@@ -2626,11 +2658,18 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
         }
     };
     for item in &build.cw { consider(&item.m, &mut wanted); }
+    // The deck lane holds the cards Home actually draws: the lookahead
+    // past the preview, a reloaded lane and deck-page reads all arrive
+    // as bare listing rows that never passed through `build.cw`.
+    for item in &build.lane.rows { consider(&item.m, &mut wanted); }
     for shelf in &build.shelves {
-        for item in &shelf.items { consider(item, &mut wanted); }
+        // Only the cards a row can show; paging reads enrich their own.
+        for item in shelf.items.iter().take(MAX_SHELF_ITEMS) { consider(item, &mut wanted); }
     }
     if wanted.is_empty() { return; }
-    wanted.truncate(96);
+    // Every Home row, not just the first ones: a 96 cap left lower
+    // rows (Santa's Nice List) bare once the rows above filled it.
+    wanted.truncate(384);
     let facts: std::collections::HashMap<String, PmsMovie> = std::thread::scope(|scope| {
         let lanes: Vec<_> = wanted.chunks(8).map(|chunk| {
             let chunk: Vec<(String, c_int, bool, bool)> = chunk.to_vec();
@@ -2672,6 +2711,9 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     for item in &mut build.cw {
         if let Some(enriched) = apply(&item.m) { item.m = enriched; }
     }
+    for item in &mut build.lane.rows {
+        if let Some(enriched) = apply(&item.m) { item.m = enriched; }
+    }
     for shelf in &mut build.shelves {
         for item in &mut shelf.items {
             if let Some(enriched) = apply(item) { *item = enriched; }
@@ -2702,8 +2744,8 @@ fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, Stri
     for shelf in [shows, vietnam, movies].into_iter().flatten() {
         build.shelves.insert(0, shelf);
     }
-    enrich_cards(c, sid, &mut build);
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
+    enrich_cards(c, sid, &mut build);
     Some(build)
 }
 
@@ -3544,13 +3586,23 @@ impl HubRequest {
                     deck::read_ahead(self.sid, &mut lane, deck::PAGE, &hidden, list)
                 };
                 read.ok()?;
-                Some(SourceBuild { lane, ..SourceBuild::default() })
+                let mut build = SourceBuild { lane, ..SourceBuild::default() };
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
             }
-            Some(page) if self.window.as_ref().is_some_and(|window| page.reload && !window.row.kept.is_empty()) =>
-                fetch_kept(self.sid, page, self.window.as_ref()?, &mut |keys| many_items(client, keys)),
-            Some(page) => fetch_row(self.sid, page, self.window.as_ref(), 0,
-                |start, size| client.hub_items_paged(&page.key, start as i64, size as i64),
-                |keys| many_items(client, keys)),
+            Some(page) if self.window.as_ref().is_some_and(|window| page.reload && !window.row.kept.is_empty()) => {
+                let mut build = fetch_kept(self.sid, page, self.window.as_ref()?,
+                    &mut |keys| many_items(client, keys))?;
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
+            }
+            Some(page) => {
+                let mut build = fetch_row(self.sid, page, self.window.as_ref(), 0,
+                    |start, size| client.hub_items_paged(&page.key, start as i64, size as i64),
+                    |keys| many_items(client, keys))?;
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
+            }
             None => {
                 let mut build = fetch_source(client, self.sid, &self.held, &self.sorts)?;
                 if let Some((old, hidden)) = &self.lane {
@@ -3576,6 +3628,11 @@ impl HubRequest {
                         .and_then(|page| page.shelves.into_iter().next()) else { continue };
                     if !refreshed.items.is_empty() { adopt_window(shelf, refreshed, old); }
                 }
+                // The reloaded lane / adopted windows above are bare
+                // listing rows again; enrich what they brought in.
+                // Cards fetch_source already enriched carry
+                // `ratings_fetched`, so they are not refetched.
+                enrich_cards(client, self.sid, &mut build);
                 Some(build)
             },
         }
@@ -5581,6 +5638,48 @@ mod caption_fact_tests {
         let out = with_episode_facts(&show, &facts);
         assert_eq!(out.ratings.len(), 4, "the show record's scores");
         assert_eq!(out.vcodec, "h264", "episode format facts still land");
+    }
+
+    #[test]
+    fn a_truncated_rating_array_still_enriches_to_the_full_one() {
+        // A Continue Watching row can carry a partial Rating[] — IMDb
+        // alone — while Detail shows four providers. Non-empty must
+        // not read as complete.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[{"image":"imdb://image.rating","value":7.9,"type":"audience"}]}"#);
+        assert_eq!(card.ratings.len(), 1);
+        assert!(needs_rating_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[
+              {"image":"imdb://image.rating","value":7.9,"type":"audience"},
+              {"image":"rottentomatoes://image.rating.ripe","value":9.0,"type":"critic"},
+              {"image":"rottentomatoes://image.rating.upright","value":9.7,"type":"audience"},
+              {"image":"themoviedb://image.rating","value":8.5,"type":"audience"}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.ratings.len(), 4, "audience m and tomato land beside IMDb");
+        assert!(!needs_rating_enrich(&out));
+        // A genuinely sparse record is the whole answer, not refetched.
+        let sparse = with_language_facts(&card, &card);
+        assert_eq!(sparse.ratings.len(), 1);
+        assert!(!needs_rating_enrich(&sparse));
+    }
+
+    #[test]
+    fn a_card_without_media_facts_enriches_its_format_badges() {
+        // A curated hub row strips Media entirely: no 4K/codec/audio.
+        let card = row(r#"{"type":"movie","ratingKey":"7","title":"Harry Potter"}"#);
+        assert!(needs_format_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"7","title":"Harry Potter",
+            "Media":[{"videoResolution":"4k","videoCodec":"hevc","audioCodec":"eac3",
+            "audioChannels":6,"Part":[{"file":"/movies/hp.bluray.mkv",
+            "Stream":[{"streamType":2,"languageCode":"eng"},
+                      {"streamType":3,"languageCode":"vie"}]}]}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.video_resolution.as_deref(), Some("4k"));
+        assert_eq!((out.vcodec.as_str(), out.audio_channels), ("hevc", Some(6)));
+        assert!(out.bluray);
+        assert_eq!(out.sub_langs, ["vie"]);
+        assert!(!needs_format_enrich(&out));
     }
 
     #[test]

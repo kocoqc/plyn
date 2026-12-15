@@ -625,9 +625,12 @@ mod art_cycle_tests {
 /// The size a landscape still is transcoded at — [`crate::card_row::RowStyle::EPISODE`]'s tile,
 /// so the server scales once and the texture is 1:1 on the panel.
 pub const STILL_RES: (c_int, c_int) = (420, 236);
-/// The box a portrait poster card asks the transcoder for. The collection fan baker requests its
-/// members at this box too, so a member already fetched for a card is a disk hit, not a refetch.
-pub const POSTER_RES: (c_int, c_int) = (250, 375);
+/// The box a portrait poster card asks the transcoder for: TWICE the tile's 250x375 logical
+/// size (owner try, 2026-12-15), so the 1080p UI layer's 2x upscale to the 4K panel samples
+/// real pixels instead of magnifying a 1:1 texture. Display size is unchanged. The collection
+/// fan baker requests its members at this box too, so a member already fetched for a card is
+/// a disk hit, not a refetch.
+pub const POSTER_RES: (c_int, c_int) = (500, 750);
 
 /// **Which artwork a landscape tile draws, in order of preference.** The episode's own still, the
 /// show's backdrop, then the show's poster.

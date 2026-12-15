@@ -5656,28 +5656,28 @@ fn poster_pill_cells(
     (cells, badge_h)
 }
 
-/// **A poster's rating pills**, from the flat rating pair the hub row already carries
-/// (`sort_info.rating`/`rating_image` for the critic score, `audience_rating`/
-/// `audience_image` for the audience one — the same fields Detail's badges read, in
-/// `metadata::convert_ratings`' flat branch). IMDb quotes out of ten; Rotten Tomatoes
-/// (critic tomato, audience popcorn) and TMDB quote percentages. Only scores the server
-/// sent appear: a critic score whose provider image is missing or unknown is not badged
-/// (its units would be a guess), while an audience score with no image still reads as
-/// the audience's own number. Priority: IMDb, audience, Rotten Tomatoes, then TMDB.
+/// **A poster's rating pills**: the full provider scores (`Rating[]`,
+/// enriched onto the card by `pms::enrich_cards`) when the card carries
+/// them, else the flat rating pair the hub row already carries
+/// (`sort_info.rating`/`rating_image` for the critic score,
+/// `audience_rating`/`audience_image` for the audience one). The flat
+/// pair alone loses providers Detail shows — Spider-Man's RT tomato
+/// behind an IMDb/TMDB pair — which is why the array wins. IMDb quotes
+/// out of ten; Rotten Tomatoes (critic tomato, audience popcorn) and
+/// TMDB quote percentages. Only scores the server sent appear: a
+/// critic score whose provider image is missing or unknown is not
+/// badged (its units would be a guess), while an audience score with
+/// no image still reads as the audience's own number. At most three
+/// pills, priority: IMDb, audience, Rotten Tomatoes, then TMDB.
 fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::RatingArt>, String)> {
     use plx_data::metadata::RatingArt as A;
     use plx_ui::fmt::RatingScale;
-    let info = item.sort_info.as_ref();
-    let slots = [
-        (info.and_then(|i| i.rating), info.map_or("", |i| i.rating_image.as_str()), true),
-        (item.audience_rating.map(f64::from), info.map_or("", |i| i.audience_image.as_str()), false),
-    ];
+    // (priority rank, mark, label) — one pill per rank.
     let mut ranked: Vec<(u8, Option<A>, String)> = Vec::new();
-    for (value, image, critic) in slots {
-        let Some(value) = value.filter(|v| v.is_finite() && *v > 0.0) else { continue };
-        let art = A::from_image(image);
-        // The mark IS the provider for RT (tomato / popcorn); IMDb and TMDB have no
-        // verdict glyph, so their name rides in the pill as text.
+    let push = |art: Option<A>, value: f64, critic: bool, ranked: &mut Vec<(u8, Option<A>, String)>| {
+        if !value.is_finite() || value <= 0.0 { return; }
+        // The mark IS the provider for RT (tomato / popcorn, drawn as
+        // the gold-circle audience "m"); IMDb and TMDB carry name badges.
         let (rank, label) = match art {
             Some(A::Imdb) => (0, plx_ui::fmt::rating_score(RatingScale::OutOfTen, value)),
             Some(A::PopcornUpright | A::PopcornSpilled) =>
@@ -5686,13 +5686,30 @@ fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::Rati
                 (2, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
             Some(A::Tmdb) => (3, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
             None if !critic => (4, format!("Aud {}", plx_ui::fmt::rating_score(RatingScale::OutOfTen, value))),
-            None => continue,
+            None => return,
         };
         if !ranked.iter().any(|(r, _, _)| *r == rank) {
             ranked.push((rank, art, label));
         }
+    };
+    if !item.ratings.is_empty() {
+        for rating in &item.ratings {
+            push(Some(rating.art), rating.value, rating.critic, &mut ranked);
+        }
+    } else {
+        let info = item.sort_info.as_ref();
+        let slots = [
+            (info.and_then(|i| i.rating), info.map_or("", |i| i.rating_image.as_str()), true),
+            (item.audience_rating.map(f64::from), info.map_or("", |i| i.audience_image.as_str()), false),
+        ];
+        for (value, image, critic) in slots {
+            if let Some(value) = value {
+                push(A::from_image(image), value, critic, &mut ranked);
+            }
+        }
     }
     ranked.sort_by_key(|(rank, _, _)| *rank);
+    ranked.truncate(3);
     ranked.into_iter().map(|(_, art, label)| (art, label)).collect()
 }
 

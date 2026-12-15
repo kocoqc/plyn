@@ -2172,7 +2172,35 @@ impl HomeScreen {
         self.header_in_deck = true;
         self.preview_art = Some((item.sid, item.rk.clone()));
         self.play_return = self.rows[row].elem_at_col(next);
+        // The poster selection below moves with the film (owner,
+        // 2026-12-15): the shelf is told the held card moved deliberately,
+        // so its pop/scroll follow instead of staying on the old poster.
+        if let Some(shelf) = self.grid.shelves.get_mut(row) {
+            shelf.held_moved(next);
+        }
         true
+    }
+
+    /// **The poster the picture treats as selected**: the focused card, or
+    /// — while focus stands on Play — the Continue Watching poster Play
+    /// names, so Left/Right on Play moves the selection below with the
+    /// film (owner, 2026-12-15). The engine's focus itself stays on Play;
+    /// Down seats on this poster ([`Self::seat`]).
+    fn selection_grid(&self, focus: Option<FocusKey<u32>>) -> Option<(usize, usize)> {
+        if let Some(at) = self.focused_grid(focus) {
+            return Some(at);
+        }
+        if !matches!(self.focused_loc(focus), Some(Located::Hero(_))) {
+            return None;
+        }
+        match self.play_return.and_then(|elem| self.locate(elem)) {
+            Some(Located::Item(row, col))
+                if self.rows.get(row).is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching) =>
+            {
+                Some((row, col))
+            }
+            _ => None,
+        }
     }
 
     fn slide_offsets(&self) -> Option<(f32, f32)> {
@@ -2409,7 +2437,11 @@ impl HomeScreen {
     fn update_grid<H: HomeLike>(&mut self, view: HubsView<'_>, cx: &Cx<'_, H>, engine: Option<FocusKey<u32>>,
         fx: &mut Effects<'_, H>, t: Tick) {
         let dt = t.dt();
-        let focused = self.focused_grid(cx.focus.current);
+        // While Play holds focus the deck's named poster is the selection:
+        // its shelf ticks held on that card so the pop/scroll follow
+        // Left/Right on Play.
+        let focused = self.selection_grid(cx.focus.current);
+        let held = focused.filter(|_| self.focused_grid(cx.focus.current).is_none());
         // Until the dive has reached the shelves the engine's card is not the picture's focus: the
         // shelves read none (they let go) and keep what the moves said, so the card grows from
         // rest when they wake rather than being adopted whole.
@@ -2442,7 +2474,10 @@ impl HomeScreen {
                 r == row && col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= self.rows[row].elems.len());
             // The shelf skips a row at exact rest with nothing focused, and parks one that has
             // settled once focus left it.
-            let want = shelf.on(&ScreenEvent::Tick(t), cx, &src, fx);
+            let want = match held.filter(|(r, _)| *r == row) {
+                Some((_, col)) => shelf.on_held(&ScreenEvent::Tick(t), cx, &src, fx, col),
+                None => shelf.on(&ScreenEvent::Tick(t), cx, &src, fx),
+            };
             let offset = self.hub(view, row).map_or(0, |hub| hub.offset);
             let wanted = matches!(want, Some(ui_cards::CardEvent::Want(_)));
             if shelf.page_cancel(cx, &src, offset, visible).is_some() {
@@ -3192,7 +3227,7 @@ impl HomeScreen {
                 continue;
             }
             for (col, elem) in self.rows[row].elems.iter().enumerate() {
-                if focused_only && self.focused_grid(self.visible_focus(f.focus.current)) != Some((row, col)) {
+                if focused_only && self.selection_grid(self.visible_focus(f.focus.current)) != Some((row, col)) {
                     continue;
                 }
                 let Some(item) = self.item_at(view, row, col) else { continue };
@@ -3299,10 +3334,10 @@ impl HomeScreen {
             theme::scrim_black(alpha),
             0.0,
         );
-        if let Some((row, _)) = self.focused_grid(self.visible_focus(f.focus.current)) {
+        if let Some((row, col)) = self.selection_grid(self.visible_focus(f.focus.current)) {
             if let (Some(shelf), Some(_)) = (self.grid.shelves.get(row), self.hub(view, row)) {
                 let p = p.clipped(Rect::new(0.0, GRID_CLIP_Y, SCR_W, SCR_H - GRID_CLIP_Y));
-                shelf.paint_focused(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+                shelf.paint_focused_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), Some(col));
             }
         }
         self.draw_poster_badges(f, view, env, p, true);
@@ -3527,13 +3562,15 @@ impl HomeScreen {
                 if shelf.has_ghosts() {
                     shelf.paint_ghosts(f, p, &self.ghost_source(shelf), self.section(row));
                 }
-                shelf.paint_resting(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+                let held = self.selection_grid(self.visible_focus(f.focus.current))
+                    .filter(|(r, _)| *r == row).map(|(_, col)| col);
+                shelf.paint_resting_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), held);
             }
         }
-        // The focused tile after every row, so its glow overlaps the neighbouring rows.
-        if let Some((row, _)) = self.focused_grid(self.visible_focus(f.focus.current)) {
+        // The selected tile after every row, so its glow overlaps the neighbouring rows.
+        if let Some((row, col)) = self.selection_grid(self.visible_focus(f.focus.current)) {
             if let (Some(shelf), Some(_)) = (self.grid.shelves.get(row), self.hub(view, row)) {
-                shelf.paint_focused(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+                shelf.paint_focused_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), Some(col));
             }
         }
     }
@@ -3698,7 +3735,7 @@ impl HomeScreen {
     /// reads to say a card the focus has left is at EXACT rest (see `World::card_pops`).
     #[cfg(any(test, feature = "test-support"))]
     pub fn probe_card_pops(&self, focus: Option<FocusKey<u32>>) -> Vec<Vec<f32>> {
-        let at = self.focused_grid(focus);
+        let at = self.selection_grid(focus);
         self.rows.iter().enumerate().map(|(row, projection)| {
             let col = at.filter(|&(r, _)| r == row).map(|(_, c)| c);
             let Some(shelf) = self.grid.shelves.get(row) else { return Vec::new() };

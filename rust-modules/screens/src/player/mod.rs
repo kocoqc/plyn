@@ -1972,8 +1972,8 @@ impl PlayerScreen {
     /// * DOWN off the BOTTOM group has nowhere to go and stays: the target is dropped and the press re-arms
     ///   the linger like any other.
     /// * The key TOWARD THE TABS off a MODAL section's page (the strip, or the Info buttons) CLOSES that section and
-    ///   seats its opener's tab (D6): Down when the tabs are compiled under the page (classic's), Up when they stand
-    ///   above it ([`player_hud::travel::Order::toward_tabs`]). Only a modal package takes this arm (`self.modal()`);
+    ///   seats its opener's tab (D6): Up when the tabs stand above the page (classic's, the Chapters pill over
+    ///   the strip), Down when they are compiled under it ([`player_hud::travel::Order::toward_tabs`]). Only a modal package takes this arm (`self.modal()`);
     ///   an inline page is in the order. The key the other way is the page's far wall: `EdgeRule::Stop`
     ///   ([`PlayerScreen::groups_in`]), which the dispatcher answers itself, so it never reaches this method.
     ///
@@ -2587,7 +2587,12 @@ impl PlayerScreen {
         self.publish();
     }
 
-    /// **A chapter's card was pressed**: seek to where it starts, and the strip goes away.
+    /// **A chapter's card was pressed**: seek to where it starts, and ALL of the HUD goes away at
+    /// once — every open section closed and the transport dismissed, not left lingering over the
+    /// film: selecting a chapter is choosing what to watch, so the screen is clean for watching
+    /// it (playback continues; `SeekTo` resumes a paused film). The dismissal is the UP-hide's
+    /// own ([`HudState::hide`]): the next bound key or pointer move raises the transport again,
+    /// and a dismissed seek stays bare through its landing (`seek_jump::seek_stays_hidden`).
     fn chapter_pressed<H: PlayerLike + crate::registry::MetadataLike>(
         &mut self,
         elem: u32,
@@ -2600,7 +2605,11 @@ impl PlayerScreen {
         };
         let chapters = plx_appkit::chapters_panel::has_chapters(H::metadata(cx));
         Self::ask(fx, PlayerReq::SeekTo(ns));
-        self.close_section(Section::Chapters, chapters, cx.tick.ms, fx);
+        while let Some(latest) = self.hud.sections.latest() {
+            self.close_section(latest, chapters, cx.tick.ms, fx);
+        }
+        self.hud.hide(false);
+        self.publish();
     }
 
     /// **An open section's button was pressed**: its command goes to the app's performer, and the section closes.
@@ -2791,8 +2800,8 @@ impl PlayerScreen {
         // An open section's page. A MODAL page is left toward the tabs: that edge is the screen's to answer
         // (`answer_edge` puts the page away), and the far edge is a wall (`Stop`), with only a declared link
         // (`links`) beyond the near one. Which edge is which follows where the tabs are compiled
-        // (`Order::toward_tabs`): Down off the bottom of classic's page, Up off the top of one whose tabs stand
-        // above it. An INLINE page is in the order with everything else: Up is its own top, Down the screen's.
+        // (`Order::toward_tabs`): Up off the top of classic's page (its pill stands above it), Down off the
+        // bottom of one whose tabs stand under it. An INLINE page is in the order with everything else: Up is its own top, Down the screen's.
         let page_edge = match self.modal().then(|| self.travel_order(has_ch).toward_tabs()) {
             Some(Dir::Up) => [EdgeRule::Screen, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
             _ => [EdgeRule::Stop, EdgeRule::Screen, EdgeRule::Stop, EdgeRule::Stop],
@@ -3252,7 +3261,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Screen<H> for PlayerScreen {
     }
     /// **The HUD's vertical travel is the drawn order** (D6, §7.3 step 3): the groups with a stop in this state,
     /// ordered top to bottom by the rects the layout reports ([`player_hud::travel::order`]), each linked to its
-    /// neighbours both ways. Classic draws its row above the bar and its tabs below, so it is row, bar, tabs; the
+    /// neighbours both ways. Classic draws its row above the bar and its tabs below it, so it is row, bar, tabs; the
     /// reference draws the row below the bar, so it is bar, row, and an open inline section follows the row it
     /// is drawn under. Where a link lands is the destination group's `seat`. What no link covers is the group's
     /// edge rule: Up off the top group and Down off the bottom one are `EdgeRule::Screen`, which the dispatcher
@@ -3261,7 +3270,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Screen<H> for PlayerScreen {
     ///
     /// **A MODAL section changes it** (D6/D8): it has taken the middle, so the one way into it is from the tab
     /// that opened it, in the direction the page lies from the tabs ([`player_hud::travel::Order::toward_page`]:
-    /// Up when the tabs are compiled under the page, as classic's are, Down when they stand above it), and the way
+    /// Down when the tabs stand above the page, as classic's do, Up when they are compiled under it), and the way
     /// out is the opposite key off the page's edge nearest the tabs (`answer_edge`) or BACK.
     fn links(&self, out: &mut Vec<Link>) {
         let order = self.travel_order(self.model.chapters);

@@ -116,10 +116,10 @@ enum Readout { Loading, Empty, Failed, Grid }
 /// episodes (`LibraryType::offered`). An exhaustive match on both, not a wildcard: a library kind or
 /// a listing added later must decide for itself.
 fn value_row_kind(kind: SecKind, listed: plx_data::browse::LibraryType) -> Option<std::os::raw::c_int> {
-    use plx_data::browse::LibraryType::{Collections, Episodes, Primary, Seasons};
+    use plx_data::browse::LibraryType::{Collections, Episodes, Folders, Primary, Seasons};
     use plx_data::pms::{KIND_EPISODE, KIND_MOVIE, KIND_SEASON, KIND_SHOW};
     match (kind, listed) {
-        (SecKind::Movie | SecKind::Show, Collections) => None,
+        (SecKind::Movie | SecKind::Show, Collections | Folders) => None,
         (SecKind::Movie, Primary) => Some(KIND_MOVIE),
         (SecKind::Show, Primary) => Some(KIND_SHOW),
         (SecKind::Show, Seasons) => Some(KIND_SEASON),
@@ -563,6 +563,11 @@ impl LibraryScreen {
         // a grid lists ONE kind of tile, so its band is sized by that kind's own line (a TV shows
         // grid by the show line; Movies, Seasons and Collections by the movie line, `details_for`)
         let shows = self.listed == LibraryType::Primary && self.kind == SecKind::Show;
+        // A folder listing mixes kinds (folders beside films or shows), so its band is the
+        // policy's whole, not one kind's line.
+        if self.listed == LibraryType::Folders {
+            return Some(self.caption_policy);
+        }
         (self.listed != LibraryType::Episodes).then(|| self.caption_policy.only(shows))
     }
 
@@ -1007,11 +1012,16 @@ impl LibraryScreen {
     /// Stage `kind` as the section's listing type, the edit the Sort & Filter menu's Show rows
     /// deliver. False when the listing has no address yet.
     fn request_type<H: LibraryLike>(&mut self, kind: plx_data::browse::LibraryType, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> bool {
+        self.request_edit(plx_data::stores::browse::QueryEdit::LibraryType(kind), cx, fx)
+    }
+
+    /// Stage a query edit (a listing type, a folder drill or a step back up) as the grid's
+    /// pending transaction, through the same LibraryEdit lane the menu's rows deliver. False
+    /// when the listing has no address yet.
+    fn request_edit<H: LibraryLike>(&mut self, edit: plx_data::stores::browse::QueryEdit, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> bool {
         let Some(target) = GridTarget::from_view(H::listing(cx)) else { return false };
         let address = SectionAddress { epoch: target.epoch, sid: target.sid, section: target.section };
-        self.step(&ScreenEvent::App(AppMsg::LibraryEdit {
-            target: address, edit: plx_data::stores::browse::QueryEdit::LibraryType(kind),
-        }), cx, fx);
+        self.step(&ScreenEvent::App(AppMsg::LibraryEdit { target: address, edit }), cx, fx);
         true
     }
 
@@ -1091,6 +1101,20 @@ impl LibraryScreen {
             return Handled::Yes;
         }
         if region_of_elem(elem) == Some(KeyRegion::Rail) { self.follow(elem, cx, fx); return Handled::Yes; }
+        if let Some(item) = self.focused_item(Some(self.key(elem)), cx)
+            .filter(|item| item.kind == plx_data::pms::KIND_FOLDER)
+        {
+            // A folder drills in; it has no detail page and no item menu, so a hold is a
+            // press that opens nothing rather than a menu over a row with no ratingKey.
+            if !held {
+                if let Some(parent) = item.folder_parent.clone() {
+                    self.request_edit(plx_data::stores::browse::QueryEdit::FolderOpen {
+                        parent, title: item.title.clone(),
+                    }, cx, fx);
+                }
+            }
+            return Handled::Yes;
+        }
         if let Some(item) = self.focused_item(Some(self.key(elem)), cx).filter(|item| !item.rk.is_empty()) {
             // A grid poster is never a Continue Watching deck card.
             let req = if held {
@@ -1150,6 +1174,9 @@ impl LibraryScreen {
             GridAction::Unwatched { desired } => plx_data::stores::browse::QueryEdit::Unwatched(desired),
             GridAction::Genre { id } => plx_data::stores::browse::QueryEdit::Genre(id),
             GridAction::LibraryType(kind) => plx_data::stores::browse::QueryEdit::LibraryType(kind),
+            GridAction::FolderOpen { parent, title } =>
+                plx_data::stores::browse::QueryEdit::FolderOpen { parent, title },
+            GridAction::FolderUp => plx_data::stores::browse::QueryEdit::FolderUp,
         }));
         if let Some(target) = selected {
             let query = query.filter(|(address, _)| *address == target).map(|(_, edit)| edit);
@@ -1310,6 +1337,13 @@ impl LibraryScreen {
             self.refresh_header(cx);
             return Handled::Yes;
         }
+        // Inside a folder, Back is first a step up the tree; at the root it is the page's
+        // ladder below again.
+        if self.listing == Listing::All && self.listed == plx_data::browse::LibraryType::Folders
+            && H::listing(cx).folder_depth() > 0 {
+            self.request_edit(plx_data::stores::browse::QueryEdit::FolderUp, cx, fx);
+            return Handled::Yes;
+        }
         let focus = cx.focus.current.filter(|key| key.entry == self.entry);
         let step = self.with_regions(|regions| {
             let at = focus.and_then(|key| regions.region_of(key.elem, <Self as Focusable<H>>::group_of(self, &key.elem, cx)));
@@ -1408,6 +1442,9 @@ impl LibraryScreen {
                     QueryEdit::Unwatched(desired) => GridAction::Unwatched { desired: *desired },
                     QueryEdit::Genre(id) => GridAction::Genre { id: id.clone() },
                     QueryEdit::LibraryType(kind) => GridAction::LibraryType(*kind),
+                    QueryEdit::FolderOpen { parent, title } =>
+                        GridAction::FolderOpen { parent: parent.clone(), title: title.clone() },
+                    QueryEdit::FolderUp => GridAction::FolderUp,
                 };
                 if matches!(&action, GridAction::Unwatched { desired } if *desired == H::listing(cx).unwatched())
                     && self.pending.section().is_none() && self.address(cx) == Some(target)

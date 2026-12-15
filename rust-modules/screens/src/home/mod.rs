@@ -28,7 +28,7 @@ use plx_ui::hold_hint::{HintInput, HoldHint};
 use plx_ui::icons::Icon;
 use plx_ui::linked_heading::{self, LinkedHeading};
 use plx_ui::landing_hero::{
-    first_sentence, home_rows, home_shade, home_synopsis, shelf_fade, COL_W as HERO_COL_W, HOME_LABEL_H, SHELF_TOP,
+    dominant_scrim_ink, first_sentence, home_rows, home_shade, home_synopsis, shelf_fade, COL_W as HERO_COL_W, HOME_LABEL_H, SHELF_TOP,
 };
 use plx_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
@@ -172,10 +172,6 @@ struct HubProjection {
     /// same cards (`Arc::ptr_eq`) in the same order. A pointer, not a rating key: a card the
     /// server answered again is a new card even when it reads alike.
     cards: Vec<Arc<PmsMovie>>,
-    /// The Continue Watching deck's artwork keys, one per card of `cards` and built with it (a row
-    /// kept while its cards are the same cards keeps them too): empty for every other row, whose
-    /// cards never opt in to the deck's art walk, so a poster shelf pays for none.
-    deck: Vec<tile_facts::DeckKeys>,
     /// The key table was edited from outside a projection (a restore, an adopted show) since this
     /// row was projected, so its `elems` and the places its keys remember may no longer be the
     /// table's: the row is projected again, whatever the next publication holds. Only
@@ -766,7 +762,7 @@ pub struct HomeScreen {
     /// The cards the Continue Watching row removed, by [`ui_cards::elem_key`], kept while its
     /// landing is pending (a later publication adds to them and cannot change one) and let go
     /// once nothing fades. Not canon.
-    ghost_cards: HashMap<u64, (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>,
+    ghost_cards: HashMap<u64, (u32, Arc<PmsMovie>)>,
     restored_scroll: Vec<(u32, f32)>,
     restore_reveal: bool,
     /// The rows held in the store (`HubsCmd::Hold`): the command goes out only when the rows in
@@ -1175,7 +1171,6 @@ impl HomeScreen {
                 continue;
             }
             let identity = Self::hub_identity(view, row, hub);
-            let is_deck = identity == HomeHubIdentity::ContinueWatching;
             let old_index = seats.locate(row, same_place, hub.identity.is_some().then_some(&identity),
                 |old| old.identity.clone());
             let group = self.group_for(&identity);
@@ -1218,11 +1213,6 @@ impl HomeScreen {
                 link,
                 title: hub.title.to_owned(),
                 cards: if placeholders { Vec::new() } else { hub.items.iter().take(MAX_ITEMS).cloned().collect() },
-                deck: if is_deck && !placeholders {
-                    tile_facts::DeckKeys::of_all(hub.items.iter().take(MAX_ITEMS).map(|item| &**item))
-                } else {
-                    Vec::new()
-                },
                 stale: false,
             });
         }
@@ -1374,7 +1364,7 @@ impl HomeScreen {
     /// another card of the same show on the same server, that tile is where focus goes.
     /// `rebind_shows` covers the other case, where the next episode is new and inherits the element.
     fn next_episode_of(&self, gone: u32) -> Option<u32> {
-        let (_, card, _) = self.ghost_cards.values().find(|(elem, ..)| *elem == gone)?;
+        let (_, card) = self.ghost_cards.values().find(|(elem, ..)| *elem == gone)?;
         let show = show_of(card)?;
         let row = self.rows.iter().find(|r| r.identity == HomeHubIdentity::ContinueWatching)?;
         row.elems.iter().copied().find(|elem| self.cw_cards.get(elem)
@@ -1431,10 +1421,7 @@ impl HomeScreen {
             .unwrap_or_default();
         for (elem, movie) in std::mem::take(&mut self.cw_cards) {
             if !now.contains_key(&elem) {
-                // the deck's art keys are a pure function of the card, so a ghost fades in the
-                // art the live card wore (`HomeCards::facts`)
-                let keys = tile_facts::DeckKeys::of(&movie);
-                self.ghost_cards.insert(ui_cards::elem_key(&elem), (elem, movie, keys));
+                self.ghost_cards.insert(ui_cards::elem_key(&elem), (elem, movie));
             }
         }
         self.cw_cards = now;
@@ -2241,7 +2228,10 @@ impl HomeScreen {
             self.preview_art.clone()
         } else {
             match preview {
-                Some(item) if dwelled => Some((item.sid, item.rk.clone())),
+                // The carousel already shows this title's backdrop: no switch, no present.
+                Some(item) if dwelled && self.carousel.as_ref() != Some(&(item.sid, item.rk.clone())) =>
+                    Some((item.sid, item.rk.clone())),
+                Some(_) if dwelled => None,
                 Some(_) => self.preview_art.clone(),
                 None => None,
             }
@@ -2596,7 +2586,7 @@ impl HomeScreen {
         // `Tick` (a manual flip) has changed them since `update` ran (`Backdrop::bind`).
         let (displayed, displayed_id, outgoing) = self.backdrop_display(view, focus);
         self.backdrop.bind(displayed, outgoing, displayed_id.as_ref(), self.snap.pos);
-        let shade = self.backdrop_shade(&env);
+        let shade = self.backdrop_shade(&env, displayed);
         plx_ui::profile::phase("hm.backdrop", || {
             self.backdrop.draw(p, &env, slide, shade, self.dive_rests())
         });
@@ -2642,11 +2632,15 @@ impl HomeScreen {
     /// **The backdrop's shade of THIS frame**: the fixed left shade joined with the shelf fade, the
     /// hero's own (`None` once the hero has faded out). One place builds it, for the draw and for the
     /// name the backdrop's cached picture is looked up by (`Backdrop::ground_key`).
-    fn backdrop_shade(&self, env: &Env) -> Option<plx_ui::widgets::WashScrim> {
+    fn backdrop_shade(&self, env: &Env, displayed: Option<&PmsMovie>) -> Option<plx_ui::widgets::WashScrim> {
         let art_a = reveal(self.backdrop.tex.0, &self.backdrop.art)
             .max(reveal(self.backdrop.outgoing_tex.0, &self.backdrop.outgoing_art));
         let k = env.hero_a * art_a;
-        (k > 0.01).then(|| home_shade(self.shelf_fade(k), k))
+        // The tint is the displayed film's own dominant colour (its UltraBlur envelope,
+        // already on the row); no envelope, the neutral scrim.
+        let ink = displayed.filter(|m| m.has_blur)
+            .map_or_else(|| theme::scrim(1.0), |m| dominant_scrim_ink(m.blur));
+        (k > 0.01).then(|| home_shade(self.shelf_fade(k), k, ink))
     }
 
     fn draw_hero(
@@ -2881,7 +2875,7 @@ impl HomeScreen {
 
     /// The cards `shelf`'s landing is fading out, in the order it names them.
     fn ghost_source(&self, shelf: &Shelf) -> GhostCards<'_> {
-        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(), deck_press: self.deck_press }
+        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect() }
     }
 
     /// Row `row`'s cards as `cards::Shelf` reads them.
@@ -4475,15 +4469,16 @@ fn row_kind(identity: &HomeHubIdentity) -> HomeRowKind {
 
 fn kind_style(kind: HomeRowKind) -> &'static RowStyle {
     match kind {
-        HomeRowKind::Deck => &RowStyle::STILL,
+        HomeRowKind::Deck => &RowStyle::HOME,
         HomeRowKind::Live => &RowStyle::CHANNEL,
         HomeRowKind::Poster => &RowStyle::HOME,
     }
 }
 
-/// **The row style a hub's shelf is drawn in**: the Continue Watching row is a row of landscape
-/// stills ([`RowStyle::STILL`]), Live TV's Recent channels row uses 250×140 channel plates
-/// ([`RowStyle::CHANNEL`]), and every other hub a poster shelf ([`RowStyle::HOME`]).
+/// **The row style a hub's shelf is drawn in**: every library hub — Continue Watching
+/// included — is a portrait poster shelf ([`RowStyle::HOME`], 250×375: more titles across
+/// the panel than landscape stills, and the poster is the art a viewer recognises); only
+/// Live TV's Recent channels row uses 250×140 channel plates ([`RowStyle::CHANNEL`]).
 fn style_of(identity: &HomeHubIdentity) -> &'static RowStyle {
     kind_style(row_kind(identity))
 }
@@ -4491,9 +4486,9 @@ fn heading_y(row_y: f32, lift: f32) -> f32 {
     row_y - TITLE_DY - lift
 }
 /// The caption policy a shelf here follows: the stored Under posters setting, and for the Continue
-/// Watching deck (`deck`) [`NOTHING_UNDER_STILLS`](crate::registry::captions::NOTHING_UNDER_STILLS) (nothing under the stills: the status and bar are the still's own footer line).
+/// Watching row (`deck`) [`deck_policy`](crate::registry::captions::deck_policy) (its progress line always shows under the poster).
 fn shelf_policy(deck: bool, policy: plx_ui::caption_policy::CaptionPolicy) -> plx_ui::caption_policy::CaptionPolicy {
-    if deck { return crate::registry::captions::NOTHING_UNDER_STILLS }
+    if deck { return crate::registry::captions::deck_policy(&policy) }
     policy
 }
 fn is_live_hub(identity: &HomeHubIdentity) -> bool {
@@ -4502,7 +4497,7 @@ fn is_live_hub(identity: &HomeHubIdentity) -> bool {
 fn kind_policy(kind: HomeRowKind, policy: plx_ui::caption_policy::CaptionPolicy) -> plx_ui::caption_policy::CaptionPolicy {
     match kind {
         HomeRowKind::Live => crate::registry::captions::live_tv_policy(),
-        HomeRowKind::Deck => crate::registry::captions::NOTHING_UNDER_STILLS,
+        HomeRowKind::Deck => crate::registry::captions::deck_policy(&policy),
         HomeRowKind::Poster => policy,
     }
 }
@@ -4567,26 +4562,10 @@ impl<K: Fn(usize) -> HomeRowKind> ShelfColumn<K> {
     /// at the shelf's top. A rest that depends on the band and on the direction of the last move is
     /// not a rest a heading can be kept out of the chrome by.
     ///
-    /// The shelf under the Continue Watching row rests with that row still standing above it (the
-    /// grid's resting place of the handoff's board: the stills on top, the next shelf below), so
-    /// the move down from the stills to it scrolls as little as it can: nothing while the shelf's
-    /// focused two-line label block (the worst the Under posters setting draws) still ends above
-    /// the bottom overscan edge, and otherwise just enough to bring it there
-    /// ([`Self::block_overrun`]). The footer under a still ([`theme::STILL_FOOTER_DROP`]) adds height to the
-    /// row, which carries the shelf below it lower.
+    /// Continue Watching is a portrait poster row like the rest, too tall to share the
+    /// grid page with the shelf under it, so no row gets a shallower rest: one rule.
     fn rest(&self, row: usize) -> f32 {
-        let rule = ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll());
-        if row == 1 && (self.kind_of)(0) == HomeRowKind::Deck {
-            return self.block_overrun(row).min(rule);
-        }
-        rule
-    }
-
-    /// How far below the bottom overscan edge shelf `row`'s focused two-line label block would end
-    /// if the page stood at scroll 0 (never negative): the least scroll that keeps it inside.
-    fn block_overrun(&self, row: usize) -> f32 {
-        let end = GRID_TOP_Y + self.top(row, None, 0.0) + CARD_DY + self.style(row).h + ui_cards::TileLabel::height(true);
-        (end - (SCR_H - MARGIN_Y)).max(0.0)
+        ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll())
     }
 
     /// The document's end, with the LAST shelf's band open.
@@ -4832,20 +4811,16 @@ pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_test
 /// The cards a landing removed, each under the element it had, in the order the shelf names them
 /// (`Shelf::ghost_keys`); a card the screen did not keep is `None` and is not drawn.
 struct GhostCards<'a> {
-    deck_press: plx_plex::plex::session::DeckPress,
-    cards: Vec<Option<&'a (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>>,
+    cards: Vec<Option<&'a (u32, Arc<PmsMovie>)>>,
 }
 
 impl GhostCards<'_> {
     fn item(&self, i: usize) -> Option<&PmsMovie> {
-        self.cards.get(i).copied().flatten().map(|(_, movie, _)| &**movie)
+        self.cards.get(i).copied().flatten().map(|(_, movie)| &**movie)
     }
 
-    /// **The facts a ghost draws from**: only the Continue Watching row ever leaves ghosts, so each
-    /// is a deck card, opted in to the deck's art walk with the keys it was stashed with, as the
-    /// live row's ([`HomeCards::facts`]) is.
     fn facts(&self, i: usize) -> Option<plx_ui::tile::TileFacts<'_>> {
-        self.cards.get(i).copied().flatten().map(|(_, movie, keys)| tile_facts::for_deck(movie, keys))
+        self.item(i).map(tile_facts::of)
     }
 }
 
@@ -4861,18 +4836,13 @@ impl<H: HomeLike> CardSource<H> for GhostCards<'_> {
         self.cards.iter().position(|c| c.is_some_and(|(elem, ..)| elem == e))
     }
     fn art(&self, i: usize) -> Art<'_> {
-        Art::Still(self.facts(i))
+        Art::Poster(self.facts(i))
     }
     fn label(&self, _i: usize) -> ui_cards::TileLabel {
         ui_cards::TileLabel::default()
     }
-    /// A still draws its own bar in its footer ([`Self::overlay`]), as the live row's does.
-    fn progress(&self, _i: usize) -> Option<f32> {
-        None
-    }
-    /// The fading still keeps the footer it had ([`tile_facts::deck_overlay`](crate::registry::tile_facts::deck_overlay)).
-    fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
-        if let Some(facts) = self.facts(i) { crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press) }
+    fn progress(&self, i: usize) -> Option<f32> {
+        self.item(i).and_then(PmsMovie::resume_frac)
     }
     fn loaded(&self, i: usize) -> bool {
         self.item(i).is_some_and(|item| !item.rk.is_empty())
@@ -4900,7 +4870,7 @@ impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
 }
 
 impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
-    /// Is this row the Continue Watching deck of landscape stills?
+    /// Is this row the Continue Watching row (portrait posters, like every library row)?
     fn deck(&self) -> bool {
         self.home.rows.get(self.row).is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching)
     }
@@ -4920,25 +4890,12 @@ impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
         lv.channels.iter().find(|ch| ch.sid == item.sid && ch.dvr == dvr && ch.channel == channel)
     }
 
-    /// **The facts card `i` draws from.** A deck card opts in to the deck's art walk (Plex's cover,
-    /// our composite, then its title in type) with the keys the row was projected with; every other
-    /// card, and a deck card whose keys are not the projection's (a frame between a publication and
-    /// its projection, a card past the projected window), is [`tile_facts::of`]: no deck, the old
-    /// chain. The pointer test is what makes the keys safe to read by position.
     fn facts<'a>(&self, i: usize) -> Option<plx_ui::tile::TileFacts<'a>>
     where
         's: 'a,
         'v: 'a,
     {
-        let item = self.item(i)?;
-        let home: &'s HomeScreen = self.home;
-        let keys = home.rows.get(self.row).filter(|_| self.deck())
-            .filter(|r| r.cards.get(i).is_some_and(|card| std::ptr::eq(&**card, item)))
-            .and_then(|r| r.deck.get(i));
-        Some(match keys {
-            Some(keys) => tile_facts::for_deck(item, keys),
-            None => tile_facts::of(item),
-        })
+        self.item(i).map(tile_facts::of)
     }
 }
 
@@ -4983,7 +4940,7 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
         self.item(i).map(|m| Cow::Borrowed(m.rk.as_str()))
     }
 
-    /// The item's own title: the Continue Watching deck draws no label block under its stills.
+    /// The item's own title.
     fn a11y_title(&self, i: usize) -> Option<Cow<'_, str>> {
         self.item(i).map(|m| Cow::Borrowed(m.title.as_str()))
     }
@@ -5008,15 +4965,13 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
             }
             return Art::Poster(None);
         }
-        let facts = self.facts(i);
-        if self.deck() { Art::Still(facts) } else { Art::Poster(facts) }
+        Art::Poster(self.facts(i))
     }
 
-    /// The Continue Watching still carries no label block under it: its footer is drawn ON the
-    /// tile ([`Self::overlay`]).
+    /// A poster's label block; Continue Watching's carries its progress state line
+    /// (`shelf_label`'s `is_continue`, worded by `deck_policy`).
     fn label(&self, i: usize) -> ui_cards::TileLabel {
         let Some(item) = self.item(i) else { return ui_cards::TileLabel::default() };
-        if self.deck() { return ui_cards::TileLabel::default() }
         if self.live() {
             if let Some(ch) = self.channel(i) {
                 return crate::registry::captions::recent_channel_label(ch, self.wall);
@@ -5027,25 +4982,13 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
                 crate::registry::captions::live_label(item.summary.clone(), None)
             };
         }
-        crate::registry::captions::shelf_label(&self.home.caption_policy, item, false)
+        crate::registry::captions::shelf_label(&self.home.caption_policy, item, self.deck())
     }
 
-    /// A poster wears the resume bar through the shelf; a still draws its own in its footer and
-    /// Live TV channel plates carry no progress bar.
+    /// A poster wears the resume bar through the shelf; Live TV channel plates carry none.
     fn progress(&self, i: usize) -> Option<f32> {
-        if self.deck() || self.live() { return None }
+        if self.live() { return None }
         self.item(i).and_then(PmsMovie::resume_frac)
-    }
-
-    /// The deck's still carries its one-line footer BELOW the art, with no scrim behind it
-    /// (`tile_facts::deck_overlay`; the backdrop darkens to near-black under it,
-    /// [`HomeScreen::shelf_fade`]): the status text and bar, and on the focused card the cue for what OK does (a play glyph while the
-    /// Playback setting says OK plays, an info glyph while it opens the page), opening with the
-    /// card's own focus pop (`Tile::pop`).
-    fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
-        if !self.deck() { return }
-        let Some(facts) = self.facts(i) else { return };
-        crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.home.deck_press);
     }
 
     /// A card has landed once it has a rating key; the ring's placeholder slot is an empty movie.

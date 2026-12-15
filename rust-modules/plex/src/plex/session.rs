@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, stored_marker_grants, stored_server_catalog, stored_watch_party_notice, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitleFontPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleFontPref, SubtitleForceBottomPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1514,6 +1514,73 @@ impl<'de> Deserialize<'de> for SubtitleOutlineWidth {
         } else {
             Err(serde::de::Error::custom(format!("subtitle outline width {halves} half-units is outside 0-12")))
         }
+    }
+}
+
+/// **Force subtitles to the bottom** — one per profile, like [`SubtitleTone`]. Absence is
+/// `Off`, the placement every build before this preference drew: a cue the file puts at the top
+/// (an SRT `{\an8}`, a WebVTT `line:0`, an authored style or `\pos`, a PGS sign) shows there.
+/// `On` moves every cue to the bottom row (its left/centre/right column kept), signs and lyrics
+/// included; a burned-in subtitle is part of the picture and cannot move. Spelling on disk is
+/// explicit, like every other persisted ladder here.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleForceBottom {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "on")]
+    On,
+}
+
+impl SubtitleForceBottom {
+    pub const LADDER: [SubtitleForceBottom; 2] = [SubtitleForceBottom::Off, SubtitleForceBottom::On];
+
+    pub fn from_index(i: u8) -> SubtitleForceBottom {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    pub fn is_on(self) -> bool {
+        self == SubtitleForceBottom::On
+    }
+
+    /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[cfg(test)]
+mod subtitle_force_bottom_tests {
+    use super::SubtitleForceBottom;
+    use crate::plex::session::{effective, own_prefs, put_own, Preferences, SubtitleForceBottomPref};
+
+    #[test]
+    fn force_bottom_defaults_off_soft_parses_and_is_per_profile() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"subtitle_force_bottom": null}),
+            serde_json::json!({"subtitle_force_bottom": "future"}),
+            serde_json::json!({"subtitle_force_bottom": true}),
+        ] {
+            let prefs: Preferences = serde_json::from_value(value).unwrap();
+            assert_eq!(prefs.subtitle_force_bottom, SubtitleForceBottom::Off);
+            let encoded = serde_json::to_value(prefs).unwrap();
+            assert!(encoded.get("subtitle_force_bottom").is_none(), "off is absence on disk");
+        }
+        let prefs: Preferences = serde_json::from_value(serde_json::json!({"subtitle_force_bottom": "on"})).unwrap();
+        assert_eq!(prefs.subtitle_force_bottom, SubtitleForceBottom::On);
+        let mut records = Vec::new();
+        assert!(put_own::<SubtitleForceBottomPref>(&mut records, "alice", "account", SubtitleForceBottom::On));
+        let own = own_prefs(&records, "alice", "account");
+        assert_eq!(effective::<SubtitleForceBottomPref>(&Preferences::default(), own), SubtitleForceBottom::On);
+        let other = own_prefs(&records, "bob", "account");
+        assert_eq!(effective::<SubtitleForceBottomPref>(&Preferences::default(), other), SubtitleForceBottom::Off);
+        let round = serde_json::to_value(&records).unwrap();
+        assert_eq!(round[0]["prefs"]["subtitle_force_bottom"], "on");
     }
 }
 

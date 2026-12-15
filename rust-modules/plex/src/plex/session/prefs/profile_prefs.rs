@@ -43,11 +43,11 @@
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
     IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitleFontPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
+    HudSelectionPref, SubtitleFontPref, SubtitleForceBottomPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleFont, SubtitlePosition,
-    SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleSize, SubtitleTone, UnderPosters,
+    SubtitleForceBottom, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -160,6 +160,8 @@ pub struct ProfilePrefs {
     pub subtitle_outline_tone: Option<SubtitleOutlineTone>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub subtitle_outline_width: Option<SubtitleOutlineWidth>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub subtitle_force_bottom: Option<SubtitleForceBottom>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hdr_overlay_brightness: Option<HdrOverlayBrightness>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
@@ -292,6 +294,7 @@ profile_setting!(
     SubtitleFontPref = subtitle_font,
     SubtitleOutlineTonePref = subtitle_outline_tone,
     SubtitleOutlineWidthPref = subtitle_outline_width,
+    SubtitleForceBottomPref = subtitle_force_bottom,
     HdrOverlayBrightnessPref = hdr_overlay_brightness,
     NextEpisodeModePref = next_episode_mode,
     SkipIntervalPref = skip_interval,
@@ -466,7 +469,7 @@ fn own_for<'a>(session: &'a Session, seat: &Seat) -> Option<&'a ProfilePrefs> {
 pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font,
-        subtitle_outline_tone, subtitle_outline_width,
+        subtitle_outline_tone, subtitle_outline_width, subtitle_force_bottom,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
@@ -479,7 +482,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     }
     keep!(
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font,
-        subtitle_outline_tone, subtitle_outline_width,
+        subtitle_outline_tone, subtitle_outline_width, subtitle_force_bottom,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
         trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,

@@ -39,7 +39,7 @@
 use super::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleFont, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
-    SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
+    SubtitleForceBottom, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -127,6 +127,11 @@ pub struct Preferences {
     /// doc. Skipped at the default for the same reason as [`Preferences::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_outline_width", skip_serializing_if = "is_default_subtitle_outline_width")]
     pub subtitle_outline_width: SubtitleOutlineWidth,
+    /// **Force subtitles to the bottom.** A frozen fallback like [`Preferences::subtitle_tone`].
+    /// Absence is Off — see [`SubtitleForceBottom`]'s own doc. Skipped at the default for the
+    /// same reason as [`Preferences::subtitle_size`].
+    #[serde(default, deserialize_with = "de_soft_subtitle_force_bottom", skip_serializing_if = "SubtitleForceBottom::is_default")]
+    pub subtitle_force_bottom: SubtitleForceBottom,
     /// **How bright the player's overlay and captions are while the picture is HDR** — see
     /// [`HdrOverlayBrightness`]. A frozen fallback like [`Preferences::subtitle_tone`]. Absence is
     /// 75 (the default dim). Skipped at the default for the same reason as [`Preferences::subtitle_size`].
@@ -631,6 +636,8 @@ setting!(SubtitleOutlineTonePref: SubtitleOutlineTone = subtitle_outline_tone, "
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(SubtitleOutlineWidthPref: SubtitleOutlineWidth = subtitle_outline_width, "subtitle_outline_width", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
+setting!(SubtitleForceBottomPref: SubtitleForceBottom = subtitle_force_bottom, "subtitle_force_bottom", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 setting!(HdrOverlayBrightnessPref: HdrOverlayBrightness = hdr_overlay_brightness, "hdr_overlay_brightness",
     Profile fallback LegacyInstallKey, account false, live true, settings Some(SettingsWrite::Optimistic), parse Soft);
 // The tone is set on the Subtitle style page (Settings > Audio & subtitles), with position, size and font.
@@ -798,6 +805,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SubtitleFontPref>(),
     Descriptor::of::<SubtitleOutlineTonePref>(),
     Descriptor::of::<SubtitleOutlineWidthPref>(),
+    Descriptor::of::<SubtitleForceBottomPref>(),
     Descriptor::of::<HdrOverlayBrightnessPref>(),
     Descriptor::of::<NextEpisodeModePref>(),
     Descriptor::of::<SkipIntervalPref>(),
@@ -1728,6 +1736,16 @@ where
 
 fn is_default_subtitle_outline_width(width: &SubtitleOutlineWidth) -> bool {
     *width == SubtitleOutlineWidth::default()
+}
+
+fn de_soft_subtitle_force_bottom<'de, D>(d: D) -> Result<SubtitleForceBottom, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(SubtitleForceBottom::default());
+    };
+    Ok(serde_json::from_value::<SubtitleForceBottom>(v).unwrap_or_default())
 }
 
 /// The subtitle position is a preference too: a spelling this build does not know degrades to Low.

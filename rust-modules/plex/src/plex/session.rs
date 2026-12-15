@@ -1069,40 +1069,50 @@ impl SubtitleTone {
 /// The persisted typeface of the client-rendered text subtitles — one per PROFILE, like
 /// [`SubtitleTone`]. The synthesized text-subtitle style names it (`media::player::text_style`'s
 /// `FontFace` holds each face's family, file and metrics); authored ASS/SSA keeps its own fonts and
-/// picture subtitles have none. Absence is `Inter`, the face every build before this preference
-/// drew. `LgDisplay` is the television's own system typeface, read from the set's font directory
-/// rather than shipped; a set without it draws Inter. The faces the package ships for this are
-/// `Arimo` (Arial's metrics, the classic subtitle look; Latin, Greek, Cyrillic and Hebrew),
-/// `BeVietnamPro` (Latin and Vietnamese) and `Roboto` (Latin, Greek, Cyrillic and Vietnamese). A
+/// picture subtitles have none. Absence is `BeVietnamPro` (the owner removed Inter and Arimo
+/// from the choices 2026-12-15; a saved pick of either reads as the default). `LgDisplay` is the
+/// television's own system typeface, read from the set's font directory rather than shipped; a
+/// set without it draws Inter. The faces the package ships for this are `BeVietnamPro` (Latin
+/// and Vietnamese), `Roboto` (Latin, Greek, Cyrillic and Vietnamese), `Montserrat` and `Nunito`
+/// (Latin, Vietnamese and Cyrillic). A
 /// letter a face lacks is drawn in Inter or the Noto faces. Spelling on disk is explicit, like every
 /// other persisted ladder here.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubtitleFont {
-    #[default]
+    /// No longer offered (owner removed it 2026-12-15): kept as the renderer's
+    /// built-in fallback face and so a saved `"inter"` still parses; the soft
+    /// preference reader maps it to the default.
     #[serde(rename = "inter")]
     Inter,
     #[serde(rename = "lg_display")]
     LgDisplay,
+    /// No longer offered (owner removed it 2026-12-15): kept so a saved
+    /// `"arimo"` still parses; the soft preference reader maps it to the default.
     #[serde(rename = "arimo")]
     Arimo,
+    #[default]
     #[serde(rename = "be_vietnam_pro")]
     BeVietnamPro,
     #[serde(rename = "roboto")]
     Roboto,
+    #[serde(rename = "montserrat")]
+    Montserrat,
+    #[serde(rename = "nunito")]
+    Nunito,
 }
 
 impl SubtitleFont {
     /// Every face, in the order the subtitle style page's Font row steps through them.
-    pub const LADDER: [SubtitleFont; 5] = [SubtitleFont::Inter, SubtitleFont::LgDisplay, SubtitleFont::Arimo, SubtitleFont::BeVietnamPro, SubtitleFont::Roboto];
+    pub const LADDER: [SubtitleFont; 5] = [SubtitleFont::LgDisplay, SubtitleFont::BeVietnamPro, SubtitleFont::Roboto, SubtitleFont::Montserrat, SubtitleFont::Nunito];
 
-    /// An in-memory index back to a face (the live cell packs it): out of range is `Inter`, never a
-    /// neighbouring face, for the reason [`SubtitleTone::from_index`] gives.
+    /// An in-memory index back to a face (the live cell packs it): out of range is the default
+    /// (`BeVietnamPro`), never a neighbouring face, for the reason [`SubtitleTone::from_index`] gives.
     pub fn from_index(i: u8) -> SubtitleFont {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
     }
 
     pub fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&f| f == self).unwrap_or(0) as u8
+        Self::LADDER.iter().position(|&f| f == self).unwrap_or(1) as u8
     }
 }
 

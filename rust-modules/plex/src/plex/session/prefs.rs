@@ -1692,15 +1692,19 @@ fn is_default_subtitle_size(size: &SubtitleSize) -> bool {
     *size == SubtitleSize::default()
 }
 
-/// The subtitle font is a preference too: a spelling this build does not know degrades to Inter.
+/// The subtitle font is a preference too: a spelling this build does not know, and the removed
+/// `inter`/`arimo` picks, degrade to the default (`BeVietnamPro`).
 fn de_soft_subtitle_font<'de, D>(d: D) -> Result<SubtitleFont, D::Error>
 where
     D: Deserializer<'de>,
 {
     let Ok(v) = serde_json::Value::deserialize(d) else {
-        return Ok(SubtitleFont::Inter);
+        return Ok(SubtitleFont::default());
     };
-    Ok(serde_json::from_value::<SubtitleFont>(v).unwrap_or_default())
+    Ok(match serde_json::from_value::<SubtitleFont>(v).unwrap_or_default() {
+        SubtitleFont::Inter | SubtitleFont::Arimo => SubtitleFont::default(),
+        font => font,
+    })
 }
 
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.

@@ -204,7 +204,7 @@ fn movie(m: &PmsMovie, w: &mut impl Sink) {
         subtype: _, smart: _, genre: _, secondary_genre: _, video_resolution: _, hdr: _, dolby_vision: _, audience_rating: _,
         leaf_count: _, viewed_leaf_count: _, added_at: _,
         // a listing's versions only feed the item menu's row, which the menu captures at open
-        versions: _, edition: _, sort_info: _,
+        versions: _, edition: _, sort_info: _, audio_channels: _, audio_langs: _, sub_langs: _, bluray: _,
         // The logo version is paint state. Keep the canonical hash of existing recordings.
         logo: _,
         // A folder row never reaches a boot capture (hubs carry no folders).

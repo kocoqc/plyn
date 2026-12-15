@@ -1986,7 +1986,8 @@ const KEYLINE_BOLD: std::os::raw::c_int = 0;
 
 /// The width [`keyline_chip`] will occupy for `text` — the measure-first companion.
 pub fn keyline_chip_w(text: &str, measure: &dyn plx_machine::machine::Measure) -> f32 {
-    measure.width_str(text, theme::size::CAPTION, KEYLINE_BOLD != 0) + 2.0 * KEYLINE_PAD_X
+    // The 4K badge is bold on gold (below), so it measures bold.
+    measure.width_str(text, theme::size::CAPTION, KEYLINE_BOLD != 0 || text == "4K") + 2.0 * KEYLINE_PAD_X
 }
 
 /// Draw a fine-print keyline chip with its LEFT edge at `x`, centred on `cy`; returns its width.
@@ -2016,6 +2017,16 @@ pub fn keyline_chip(p: Painter, x: f32, cy: f32, text: &str, col: [f32; 4], meas
     };
     let w = keyline_chip_w(text, measure);
     let h = measure.cap_h(theme::size::CAPTION) + 2.0 * KEYLINE_PAD_Y; // hugs the label's cap band, not a fixed band
+    if text == "4K" {
+        // Owner's style #3: gold border and gold bold text on translucent dark.
+        let r = Rect::new(x, cy - h * 0.5, w, h);
+        p.rrect(r, KEYLINE_RAD, KEYLINE_RAD, theme::POSTER_BADGE_BG);
+        p.rring(r, KEYLINE_RAD, 2.0, theme::GOLD_BADGE_BORDER);
+        p.text(lc.as_ptr(), x + KEYLINE_PAD_X,
+            plx_gfx::text::text_vcenter_y(theme::size::CAPTION, 1, cy),
+            theme::size::CAPTION, theme::GOLD_BADGE_TEXT, 0, 1);
+        return w;
+    }
     p.rring(
         Rect::new(x, cy - h * 0.5, w, h),
         KEYLINE_RAD,
@@ -2107,7 +2118,7 @@ fn pdf_proposal_identity_uses_regular_caption_for_fitting_and_elided_metadata() 
             "the measured-only width is the width the draw gives, elided or not");
         for run in runs {
             assert_eq!(run.size, theme::size::CAPTION, "PDF identity is 24 px, including {:?}", run.text);
-            assert!(!run.bold, "PDF metadata and chips use regular weight");
+            assert!(!run.bold || run.text == "4K", "PDF metadata and chips use regular weight, the gold 4K badge bold");
         }
     }
 }

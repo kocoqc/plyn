@@ -5487,8 +5487,20 @@ fn hero_synopsis_text<'a>(hero: &'a PmsMovie, line: &Option<HeroLine<'a>>) -> Op
     }
 }
 
-/// The hero info area's provider-score row height (mark + score, Mẫu 1).
-const RATING_ROW_H: f32 = 46.0;
+/// The hero info area's tech-badge row height: 46px shrunk 20% (owner,
+/// 2026-12-15: the format icons were too big), rounded to whole pixels.
+const RATING_ROW_H: f32 = 37.0;
+/// Tech-badge proportions at 80% of the original: label/micro type
+/// (26/22), side padding (MD 24), inter-pill gap (SM 16), speaker icon
+/// (26), corner radius (10) and outline (2).
+const TECH_BADGE_LABEL: i32 = 21;
+const TECH_BADGE_MICRO: i32 = 18;
+const TECH_BADGE_PAD_X: f32 = 19.0;
+const TECH_BADGE_GAP: f32 = 13.0;
+const TECH_BADGE_ICON: f32 = 21.0;
+const TECH_BADGE_ICON_GAP: f32 = 6.0;
+const TECH_BADGE_RADIUS: f32 = 8.0;
+const TECH_BADGE_BORDER: f32 = 1.6;
 
 /// One tech badge: one or two lines, its outline colour, and whether it is the gold 4K.
 struct TechBadge {
@@ -5566,36 +5578,36 @@ fn tech_badges(item: &PmsMovie) -> Vec<TechBadge> {
 /// steps between posters (owner video, 2026-12-15). The label centres in the
 /// rounded-up text box, so nothing is clipped.
 fn tech_badge_w(badge: &TechBadge, measure: &dyn Measure) -> (f32, f32) {
-    let size = if badge.lines.len() > 1 { theme::size::MICRO } else { theme::size::LABEL };
+    let size = if badge.lines.len() > 1 { TECH_BADGE_MICRO } else { TECH_BADGE_LABEL };
     let text_w = badge.lines.iter()
         .map(|l| measure.width_str(l, size, true)).fold(0.0f32, f32::max)
         .ceil();
-    let icon_w = if badge.speaker { 26.0 + theme::space::XS } else { 0.0 };
-    (text_w, icon_w + text_w + theme::space::MD * 2.0)
+    let icon_w = if badge.speaker { TECH_BADGE_ICON + TECH_BADGE_ICON_GAP } else { 0.0 };
+    (text_w, icon_w + text_w + TECH_BADGE_PAD_X * 2.0)
 }
 
 /// Draw the tech pills from `x` at row top `y`; returns the x after the last pill.
-/// Coloured 2px outline, translucent dark ground, white bold text (gold for 4K),
-/// rounded ~10px; two-line badges stack their lines small. Every pill stands on
+/// Coloured outline, translucent dark ground, white bold text (gold for 4K),
+/// rounded ~8px; two-line badges stack their lines small. Every pill stands on
 /// whole pixels ([`tech_badge_w`]).
 fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &dyn Measure) -> f32 {
     let mut x = x.round();
     let y = y.round();
     for badge in badges {
         let two = badge.lines.len() > 1;
-        let size = if two { theme::size::MICRO } else { theme::size::LABEL };
+        let size = if two { TECH_BADGE_MICRO } else { TECH_BADGE_LABEL };
         let (text_w, w) = tech_badge_w(badge, measure);
-        let icon_w = if badge.speaker { 26.0 + theme::space::XS } else { 0.0 };
+        let icon_w = if badge.speaker { TECH_BADGE_ICON + TECH_BADGE_ICON_GAP } else { 0.0 };
         if x + w > MARGIN_X + HERO_COL_W {
             break;
         }
         let pill = Rect::new(x, y, w, RATING_ROW_H);
-        p.rrect(pill, 10.0, 10.0, theme::POSTER_BADGE_BG);
-        p.rring(pill, 10.0, 2.0, badge.colour);
-        let mut text_x = x + theme::space::MD;
+        p.rrect(pill, TECH_BADGE_RADIUS, TECH_BADGE_RADIUS, theme::POSTER_BADGE_BG);
+        p.rring(pill, TECH_BADGE_RADIUS, TECH_BADGE_BORDER, badge.colour);
+        let mut text_x = x + TECH_BADGE_PAD_X;
         if badge.speaker {
             plx_ui::icons::draw(p, Icon::Audio,
-                Rect::new(text_x, y + (RATING_ROW_H - 26.0) * 0.5, 26.0, 26.0), theme::TEXT_PRIMARY);
+                Rect::new(text_x, y + (RATING_ROW_H - TECH_BADGE_ICON) * 0.5, TECH_BADGE_ICON, TECH_BADGE_ICON), theme::TEXT_PRIMARY);
             text_x += icon_w;
         }
         let ink = if badge.gold { theme::GOLD_BADGE_TEXT } else { theme::TEXT_PRIMARY };
@@ -5607,9 +5619,9 @@ fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &
                     .draw(p, Rect::new(text_x, y + line_h * i as f32, text_w, line_h));
             }
         }
-        x += w + theme::space::SM;
+        x += w + TECH_BADGE_GAP;
     }
-    if badges.is_empty() { x } else { x + theme::space::SM }
+    if badges.is_empty() { x } else { x + TECH_BADGE_GAP }
 }
 
 /// Owner's locked poster-pill proportions (2026-12-15): 71x29 at a 250px

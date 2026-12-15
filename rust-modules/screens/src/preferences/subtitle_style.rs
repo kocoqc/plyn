@@ -22,7 +22,7 @@
 //! instead ([`SCENES`]; "Neutral" is the plain ground drawn in code). The picture is letterboxed or pillarboxed to the aspect ratio chosen ([`RATIOS`], [`picture_rect`]): position is measured
 //! from the bottom of the SCREEN, so the bars show where a line lands against a scope film's picture.
 use super::*;
-use plx_plex::plex::session::{stored_effective, SubtitleFontPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref};
+use plx_plex::plex::session::{stored_effective, SubtitleFontPref, SubtitleForceBottom, SubtitleForceBottomPref, SubtitleOutlineTone, SubtitleOutlineTonePref, SubtitleOutlineWidth, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::menu::{Class, Event, Host, Menu, Out, Page};
 use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
@@ -31,7 +31,7 @@ use plx_ui::theme;
 use plx_ui::widgets::Art;
 use std::convert::Infallible;
 
-pub const SHAPE: &str = "SubtitleStyleV2{field:u8,gap:u32,size:u32,font:u8,tone:u8,outline_tone:u8,outline_width:u32,scene:u8,ratio:u8,selected:u32,busy:bool,status:str}";
+pub const SHAPE: &str = "SubtitleStyleV3{field:u8,gap:u32,size:u32,font:u8,tone:u8,outline_tone:u8,outline_width:u32,force_bottom:bool,scene:u8,ratio:u8,selected:u32,busy:bool,status:str}";
 
 /// The panel's rows, in order (the first [`SAVED_FIELDS`] are saved settings, the rest only change the picture).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,13 +42,14 @@ enum Field {
     Color,
     Outline,
     OutlineWidth,
+    ForceBottom,
     Scene,
     Aspect,
 }
 
-const FIELDS: [Field; 8] = [Field::Position, Field::Size, Field::Font, Field::Color, Field::Outline, Field::OutlineWidth, Field::Scene, Field::Aspect];
+const FIELDS: [Field; 9] = [Field::Position, Field::Size, Field::Font, Field::Color, Field::Outline, Field::OutlineWidth, Field::ForceBottom, Field::Scene, Field::Aspect];
 /// How many of [`FIELDS`] are in the first section (the saved settings).
-const SAVED_FIELDS: usize = 6;
+const SAVED_FIELDS: usize = 7;
 
 impl Field {
     fn index(self) -> usize {
@@ -68,6 +69,7 @@ impl Field {
             Field::Color => msg::widgets_tracks_color(),
             Field::Outline => msg::widgets_tracks_outline(),
             Field::OutlineWidth => msg::widgets_tracks_outline_width(),
+            Field::ForceBottom => msg::widgets_tracks_force_bottom(),
             Field::Scene => msg::settings_subtitle_style_scene(),
             Field::Aspect => msg::settings_subtitle_style_aspect(),
         }
@@ -86,6 +88,7 @@ impl FormId for Field {
             Field::Aspect => 6,
             Field::Outline => 7,
             Field::OutlineWidth => 8,
+            Field::ForceBottom => 9,
         })
     }
 
@@ -97,6 +100,7 @@ impl FormId for Field {
             Field::Color => "color",
             Field::Outline => "outline",
             Field::OutlineWidth => "outline_width",
+            Field::ForceBottom => "force_bottom",
             Field::Scene => "scene",
             Field::Aspect => "aspect",
         })
@@ -235,6 +239,7 @@ struct StyleState {
     tone: u8,
     outline_tone: u8,
     outline_width: u16,
+    force_bottom: bool,
     /// The Scene row's choice (never saved): 0 is Auto, `n` is `SCENES[n - 1]` ([`SCENE_CHOICES`]).
     scene: u8,
     /// The aspect ratio shown, its index in [`RATIOS`] (never saved).
@@ -247,12 +252,12 @@ struct StyleState {
 impl LogicalState for StyleState {
     fn write(&self, c: &mut Canon) {
         c.u8(self.field).u32(self.gap as u32).u32(self.size as u32).u8(self.font).u8(self.tone)
-            .u8(self.outline_tone).u32(self.outline_width as u32).u8(self.scene).u8(self.ratio)
+            .u8(self.outline_tone).u32(self.outline_width as u32).bool(self.force_bottom).u8(self.scene).u8(self.ratio)
             .u32(self.selected).bool(self.io.busy).str(&self.io.status);
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("subtitle-style field={} gap={} size={} font={} tone={} outline_tone={} outline_width={} scene={} ratio={} busy={}", self.field,
-            self.gap, self.size, self.font, self.tone, self.outline_tone, self.outline_width, self.scene, self.ratio, self.io.busy));
+        out.push_str(&format!("subtitle-style field={} gap={} size={} font={} tone={} outline_tone={} outline_width={} force_bottom={} scene={} ratio={} busy={}", self.field,
+            self.gap, self.size, self.font, self.tone, self.outline_tone, self.outline_width, self.force_bottom, self.scene, self.ratio, self.io.busy));
     }
 }
 
@@ -267,6 +272,7 @@ pub struct SubtitleStylePage {
     tone: SubtitleTone,
     outline_tone: SubtitleOutlineTone,
     outline_width: SubtitleOutlineWidth,
+    force_bottom: SubtitleForceBottom,
     txn: Txn,
     /// Whose settings the page opened on: the seat and its publication's generation ([`Self::stale`]).
     opened_for: (plx_plex::plex::session::Seat, u32),
@@ -294,6 +300,7 @@ impl SubtitleStylePage {
         let tone = inputs.preference::<SubtitleTonePref>();
         let outline_tone = inputs.preference::<SubtitleOutlineTonePref>();
         let outline_width = inputs.preference::<SubtitleOutlineWidthPref>();
+        let force_bottom = inputs.preference::<SubtitleForceBottomPref>();
         let mut page = Self {
             inputs: inputs.clone(),
             entry,
@@ -305,6 +312,7 @@ impl SubtitleStylePage {
                 tone: tone.index(),
                 outline_tone: outline_tone.index(),
                 outline_width: outline_width.halves(),
+                force_bottom: force_bottom.is_on(),
                 scene: 0,
                 ratio: 0,
                 selected: Field::Position.key().0,
@@ -316,6 +324,7 @@ impl SubtitleStylePage {
             tone,
             outline_tone,
             outline_width,
+            force_bottom,
             txn: Txn::new(true, &inputs.profile),
             opened_for: (inputs.profile.seat(), inputs.profile.generation),
             queue: Vec::new(),
@@ -390,6 +399,13 @@ impl SubtitleStylePage {
                 self.state.outline_width = moved.halves();
                 changed
             }
+            Field::ForceBottom => {
+                let moved = if steps > 0 { SubtitleForceBottom::On } else { SubtitleForceBottom::Off };
+                let changed = moved != self.force_bottom;
+                self.force_bottom = moved;
+                self.state.force_bottom = moved.is_on();
+                changed
+            }
             Field::Scene => {
                 self.state.scene = cycle(self.state.scene as usize, SCENE_CHOICES, steps) as u8;
                 true
@@ -407,6 +423,7 @@ impl SubtitleStylePage {
             Field::Position => self.position.stepped(steps) != self.position,
             Field::Size => self.size.stepped(steps) != self.size,
             Field::OutlineWidth => self.outline_width.stepped(steps) != self.outline_width,
+            Field::ForceBottom => (steps > 0) != self.force_bottom.is_on(),
             Field::Font | Field::Color | Field::Outline | Field::Scene | Field::Aspect => true,
         };
         Steps { back: can(-1), fwd: can(1) }
@@ -434,6 +451,8 @@ impl SubtitleStylePage {
                 && stored_effective::<SubtitleOutlineTonePref>(session, &seat) == self.outline_tone, Value::SubtitleOutlineTone(self.outline_tone)),
             (inputs.preference::<SubtitleOutlineWidthPref>() == self.outline_width
                 && stored_effective::<SubtitleOutlineWidthPref>(session, &seat) == self.outline_width, Value::SubtitleOutlineWidth(self.outline_width)),
+            (inputs.preference::<SubtitleForceBottomPref>() == self.force_bottom
+                && stored_effective::<SubtitleForceBottomPref>(session, &seat) == self.force_bottom, Value::SubtitleForceBottom(self.force_bottom)),
         ] {
             if !settled || overwritten(&value) {
                 out.push(value);
@@ -531,6 +550,12 @@ impl SubtitleStylePage {
             Field::Color => plx_appkit::track_menu::subtitle_tone_label(self.tone).into(),
             Field::Outline => plx_appkit::track_menu::subtitle_outline_tone_label(self.outline_tone).into(),
             Field::OutlineWidth => plx_appkit::track_menu::subtitle_outline_width_label(self.outline_width),
+            Field::ForceBottom => if self.force_bottom.is_on() {
+                plx_os::i18n::msg::widgets_toggle_on()
+            } else {
+                plx_os::i18n::msg::widgets_toggle_off()
+            }
+            .into(),
             Field::Scene => self.scene().map_or_else(plx_os::i18n::msg::settings_subtitle_style_scene_auto, |s| (s.label)()).into(),
             Field::Aspect => self.ratio().label.into(),
         }
@@ -555,6 +580,12 @@ impl SubtitleStylePage {
                 }
             }
             // Position and Size are ranges, stepped with Left and Right only
+            Out::Picked(Field::ForceBottom) => {
+                let by = if self.force_bottom.is_on() { -1 } else { 1 };
+                if self.step_field(Field::ForceBottom, by) {
+                    self.changed(Field::ForceBottom, fx);
+                }
+            }
             Out::Picked(field @ (Field::Font | Field::Color | Field::Outline | Field::Scene | Field::Aspect)) => {
                 if self.step_field(field, 1) {
                     self.changed(field, fx);
@@ -896,6 +927,21 @@ pub(super) mod tests {
         assert_eq!(outline.len(), SubtitleOutlineTone::LADDER.len());
         assert_eq!(outline[0].y, tone[0].y + SWATCH + SWATCH_GAP, "one strip under the tone strip");
         assert_eq!(outline[outline.len() - 1].x + SWATCH, panel.x + panel.w, "right-aligned with the panel");
+    }
+
+    /// Force-to-bottom is a two-stop stepper, off by default: Right turns it on, Right again
+    /// is inert, Left turns it off, and the read-out is the toggle word.
+    #[test]
+    fn force_bottom_steps_between_off_and_on() {
+        let mut page = page();
+        assert_eq!(page.value(Field::ForceBottom), plx_os::i18n::msg::widgets_toggle_off());
+        assert_eq!(page.steps(Field::ForceBottom), Steps { back: false, fwd: true });
+        assert!(page.step_field(Field::ForceBottom, 1));
+        assert_eq!(page.value(Field::ForceBottom), plx_os::i18n::msg::widgets_toggle_on());
+        assert_eq!(page.steps(Field::ForceBottom), Steps { back: true, fwd: false });
+        assert!(!page.step_field(Field::ForceBottom, 1), "already on");
+        assert!(page.step_field(Field::ForceBottom, -1));
+        assert!(!page.step_field(Field::ForceBottom, -1), "already off");
     }
 
     /// **The panel is the shared menu standing in the page**: the page's title is its header, its rows are

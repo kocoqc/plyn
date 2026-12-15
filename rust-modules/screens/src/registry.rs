@@ -3521,7 +3521,10 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // canon tag 16), and the hero overflow's argument carries the page's item for its Delete row
 // (`HeroOverflow{rows:len,delete:Option<…>}`). Previous pin: 0x0c73_d7b2_0b49_1548.
 // Re-record incompatible replay anchors.
-const SCREEN_SHAPES_PIN: u64 = 0x4987_1f2b_9eb5_3126;
+// Folder browsing: the Library grid's pending transaction gains `FolderOpen{parent,title}` and
+// `FolderUp` (canon tags 4 and 5 in `library::transactions::SHAPE`). Previous pin:
+// 0x4987_1f2b_9eb5_3126. Re-record incompatible replay anchors.
+const SCREEN_SHAPES_PIN: u64 = 0x2915_28b5_0d5d_8371;
 
 #[cfg(test)]
 mod arg_tests {

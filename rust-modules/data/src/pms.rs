@@ -205,6 +205,20 @@ pub struct PmsMovie {
     /// to caption a library grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_info: Option<SortInfo>,
+    /// Default version's audio channel count (`Media.audioChannels`, 6 = 5.1), for the
+    /// Home info header's tech badges. `None` when the listing sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_channels: Option<i64>,
+    /// Audio/subtitle language codes (ISO-639, lower-case) from the default part's
+    /// streams, when the listing carries `Stream[]` at all — hub listings may omit it,
+    /// and then these stay empty rather than guessed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_langs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_langs: Vec<String>,
+    /// The part's file path names a Blu-ray source (bluray/bdrip/remux…).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bluray: bool,
 }
 
 // Remote derive keeps the field rules in one place while allowing non-inlined trait entry
@@ -777,8 +791,25 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     if let Some((_, md)) = it.media_version(None) {
         m.vcodec = clean(&md.video_codec);
         m.acodec = clean(&md.audio_codec);
+        m.audio_channels = (md.audio_channels > 0).then_some(md.audio_channels);
         if let Some(p0) = md.part.first() {
             m.part = clean(&p0.key);
+            let file = p0.file.to_ascii_lowercase();
+            m.bluray = ["bluray", "blu-ray", "bdrip", "bdremux", "bdmv"].iter().any(|t| file.contains(t));
+            for stream in &p0.stream {
+                let code = stream.language_code.trim().to_ascii_lowercase();
+                if code.is_empty() || code == "und" {
+                    continue;
+                }
+                let langs = match stream.stream_type {
+                    2 => &mut m.audio_langs,
+                    3 => &mut m.sub_langs,
+                    _ => continue,
+                };
+                if !langs.contains(&code) {
+                    langs.push(code);
+                }
+            }
         }
     }
     if m.kind == 0 || m.kind == 3 {

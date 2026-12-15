@@ -1479,6 +1479,20 @@ pub const ART_BACKDROP_DIM: f32 = 0.55;
 // They tint an icon MASK only — never text, never a surface — so they cannot leak into the rest of
 // the UI. The row's captions and scores use the ordinary TEXT_* tokens, which is the point: the
 // only colour left in the row is the verdict.
+/// A rating pill's ground on a Home poster: `rgba(10,12,16,0.45)` — highly transparent
+/// by the owner's choice, the thin light border carrying the pill's edge over bright art.
+/// The 4K badge (owner's style #3): gold border `#d4a017`, gold bold text `#f5c518`,
+/// translucent dark ground ([`POSTER_BADGE_BG`]).
+pub const GOLD_BADGE_BORDER: [f32; 4] = [0xd4 as f32 / 255.0, 0xa0 as f32 / 255.0, 0x17 as f32 / 255.0, 1.0];
+pub const GOLD_BADGE_TEXT: [f32; 4] = [0xf5 as f32 / 255.0, 0xc5 as f32 / 255.0, 0x18 as f32 / 255.0, 1.0];
+/// Tech-badge outline colours (Home info header): BluRay blue, Dolby Vision orange,
+/// codec green, audio grey, language red/green.
+pub const TECH_BLUE: [f32; 4] = [0x3b as f32 / 255.0, 0x82 as f32 / 255.0, 0xf6 as f32 / 255.0, 1.0];
+pub const TECH_ORANGE: [f32; 4] = [0xf5 as f32 / 255.0, 0x7c as f32 / 255.0, 0x1a as f32 / 255.0, 1.0];
+pub const TECH_GREEN: [f32; 4] = [0x22 as f32 / 255.0, 0xc5 as f32 / 255.0, 0x5e as f32 / 255.0, 1.0];
+pub const TECH_GREY: [f32; 4] = [0x9c as f32 / 255.0, 0xa3 as f32 / 255.0, 0xaf as f32 / 255.0, 1.0];
+pub const TECH_RED: [f32; 4] = [0xef as f32 / 255.0, 0x44 as f32 / 255.0, 0x44 as f32 / 255.0, 1.0];
+pub const POSTER_BADGE_BG: [f32; 4] = [10.0 / 255.0, 12.0 / 255.0, 16.0 / 255.0, 0.45];
 /// The ripe tomato's body — `#f5341a`.
 pub const RATING_FRESH: [f32; 4] = RED_500;
 /// The Certified body — `#fab82e`, the same amber as [`RESUME_FILL`]'s stop. The SAME fruit struck in gold rather than a separate seal:

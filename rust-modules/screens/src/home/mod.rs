@@ -130,6 +130,11 @@ const HERO_ART_CULL: f32 = 0.996;
 const HERO_WASH_W: [f32; 4] = [0.55, 0.55, 0.40, 0.40];
 
 const HERO_ROW_Y: f32 = theme::hero::HOME_ACTIONS_Y;
+/// Where a focused shelf rests on the grid page: below the sticky focus-preview header
+/// ([`HomeScreen::draw_preview_header`]), whose info block ends at the hero ladder's foot
+/// (~402) — the shelf's heading (base − TITLE_DY) stands clear under it, and a portrait
+/// poster's foot plus caption still fit above the bottom margin with the next heading peeking.
+const PREVIEW_REST_Y: f32 = 512.0;
 const HERO_CTRL_D: f32 = StatusOverlay::CTRL_H;
 #[cfg(test)]
 const SOURCE_PAD: f32 = theme::space::XS;
@@ -2607,6 +2612,11 @@ impl HomeScreen {
             let heading = self.focused_heading(visible_focus);
             self.draw_grid(f, view, &env, p, heading)
         });
+        plx_ui::profile::phase("hm.badges", || self.draw_poster_badges(f, view, p, false));
+        plx_ui::profile::phase("hm.dim", || self.draw_dim_overlay(f, view, &env, p));
+        plx_ui::profile::phase("hm.preview", || {
+            self.draw_preview_header(view, &env, p, focus, f.measure)
+        });
         plx_ui::profile::phase("hm.status", || self.draw_status(view, &env, p, focus));
         plx_ui::testpat::underlay(p);
         plx_ui::testpat::draw(p);
@@ -2693,6 +2703,146 @@ impl HomeScreen {
     /// carries its own at the page's own slide offset, with its own dot lit — the outgoing page's
     /// pager leaves with it and the incoming page's arrives with it, instead of one pager staying
     /// put over the slide and jumping to the next hero's row when it ends.
+    /// **Rating pills on the posters**: each visible card's provider scores
+    /// ([`poster_rating_badges`]) as small dark pills along the poster's foot, drawn over
+    /// the shelves (the focused tile's glow included) and under the preview header, which
+    /// covers the shelves resting above the focused one. Cards with no score the server
+    /// sent draw nothing.
+    fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, p: Painter, focused_only: bool) {
+        const PILL_H: f32 = 46.0;
+        const PILL_PAD: f32 = 14.0;
+        const PILL_GAP: f32 = 6.0;
+        const INSET: f32 = 6.0;
+        for row in 0..self.rows.len() {
+            if !self.shelf_on_screen(row) {
+                continue;
+            }
+            for (col, elem) in self.rows[row].elems.iter().enumerate() {
+                if focused_only && self.focused_grid(self.visible_focus(f.focus.current)) != Some((row, col)) {
+                    continue;
+                }
+                let Some(item) = self.item_at(view, row, col) else { continue };
+                let badges = poster_rating_badges(item);
+                if badges.is_empty() {
+                    continue;
+                }
+                let Some(placed) = Focusable::<H>::place(self, elem, f.cx, At::Drawn) else { continue };
+                let r = placed.rect;
+                if r.x + r.w < 0.0 || r.x > SCR_W || r.y + r.h < plx_ui::widgets::TOP_BAR_BOTTOM || r.y > SCR_H {
+                    continue;
+                }
+                // The group stands CENTRED on the poster's foot; a pill that would run
+                // past the poster's edge drops off the end rather than shrinking.
+                const MARK_D: f32 = 28.0;
+                const MARK_GAP: f32 = 6.0;
+                let mut cells: Vec<(Option<plx_data::metadata::RatingArt>, std::ffi::CString, f32)> = Vec::new();
+                let mut total = 0.0;
+                for (art, badge) in &badges {
+                    let Ok(text) = std::ffi::CString::new(badge.as_str()) else { continue };
+                    let mark_w = if art.is_some_and(|a| a == plx_data::metadata::RatingArt::Imdb
+                        || !super::registry::captions::rating_mark(a).is_empty()) {
+                        MARK_D + MARK_GAP
+                    } else { 0.0 };
+                    let w = mark_w + f.measure.width(&text, theme::size::LABEL, true) + PILL_PAD * 2.0;
+                    let next = if cells.is_empty() { w } else { total + PILL_GAP + w };
+                    if next > r.w - INSET * 2.0 {
+                        break;
+                    }
+                    total = next;
+                    cells.push((*art, text, w));
+                }
+                let mut x = r.x + (r.w - total) * 0.5;
+                let y = r.y + r.h - INSET - PILL_H;
+                for (art, text, w) in &cells {
+                    let pill = Rect::new(x, y, *w, PILL_H);
+                    p.rrect(pill, PILL_H * 0.5, PILL_H * 0.5, theme::POSTER_BADGE_BG);
+                    p.rring(pill, PILL_H * 0.5, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
+                    let mut text_x = x + PILL_PAD;
+                    if let Some(art) = art {
+                        if *art == plx_data::metadata::RatingArt::Imdb {
+                            // IMDb has no verdict mark; the star is its pill's icon.
+                            plx_ui::icons::draw(p, Icon::Star,
+                                Rect::new(text_x, y + (PILL_H - MARK_D) * 0.5, MARK_D, MARK_D),
+                                theme::RATING_CERTIFIED);
+                            text_x += MARK_D + MARK_GAP;
+                        }
+                        for (mask, tint) in super::registry::captions::rating_mark(*art) {
+                            plx_ui::icons::draw(p, *mask,
+                                Rect::new(text_x, y + (PILL_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
+                        }
+                        if !super::registry::captions::rating_mark(*art).is_empty() {
+                            text_x += MARK_D + MARK_GAP;
+                        }
+                    }
+                    plx_ui::label::Label::new(text.as_ptr(), theme::size::LABEL, theme::TEXT_PRIMARY)
+                        .bold()
+                        .draw(p, Rect::new(text_x, y, w - (text_x - x) - PILL_PAD, PILL_H));
+                    x += w + PILL_GAP;
+                }
+            }
+        }
+    }
+
+    /// **The 20% dim over the shelves** (owner, 2026-12-15): on the grid page everything
+    /// below the info header — posters and the background behind them — sits under a
+    /// 20% black overlay so the focused poster pops; the header itself stays bright.
+    /// The focused tile (and its rating pills) repaint over the dim.
+    fn draw_dim_overlay<H: HomeLike>(&self, f: &mut DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter) {
+        let alpha = 0.20 * env.sp;
+        if alpha <= 0.01 {
+            return;
+        }
+        p.rect(
+            Rect::new(0.0, PREVIEW_REST_Y, SCR_W, SCR_H - PREVIEW_REST_Y),
+            0.0,
+            theme::scrim_black(alpha),
+            theme::scrim_black(alpha),
+            0.0,
+        );
+        if let Some((row, _)) = self.focused_grid(self.visible_focus(f.focus.current)) {
+            if let (Some(shelf), Some(_)) = (self.grid.shelves.get(row), self.hub(view, row)) {
+                shelf.paint_focused(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+            }
+        }
+        self.draw_poster_badges(f, view, p, true);
+    }
+
+    /// **The sticky focus-preview header**: on the grid page the hero (and its preview info)
+    /// has faded out with the dive, so a card focused in ANY row — not just the one peeking
+    /// under the billboard — shows its title, metadata and synopsis here instead, over a
+    /// dominant-colour gradient of its own artwork, at the hero ladder's own place. It
+    /// crossfades with the hero preview (`1 - hero_a` against the hero's `hero_a`, same
+    /// content at the same place), so the dive never blanks the info. The focused shelf
+    /// rests below it ([`PREVIEW_REST_Y`]); shelves above rest under the gradient. The
+    /// gradient's ink follows the dwelled backdrop identity ([`Self::preview_art`]) so a
+    /// held key crossing cards does not strobe the colour, while the text names the
+    /// focused card at once, as the hero preview does. No action row: it would act on the
+    /// carousel title, which is not the title on show.
+    fn draw_preview_header(&self, view: HubsView<'_>, env: &Env, p: Painter,
+        focus: Option<Located>, measure: &dyn Measure) {
+        let alpha = 1.0 - env.hero_a;
+        if alpha <= 0.01 || self.slide_offsets().is_some() || status_read(view).is_some() {
+            return;
+        }
+        let preview = self.preview_focus(view, focus).or_else(|| self.covered.then(|| {
+            self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id))
+        }).flatten());
+        let Some(item) = preview else { return };
+        let ink_item = self.preview_art.as_ref()
+            .and_then(|id| self.item_by_identity(view, id))
+            .unwrap_or(item);
+        let ink = if ink_item.has_blur { dominant_scrim_ink(ink_item.blur) } else { theme::scrim(1.0) };
+        let p = p.alpha(alpha);
+        p.rect(
+            Rect::new(0.0, 0.0, SCR_W, PREVIEW_REST_Y + theme::space::LG),
+            0.0,
+            theme::with_a(ink, 0.94),
+            theme::with_a(ink, 0.0),
+            0.0,
+        );
+        hero_content(item, p, 0.0, measure);
+    }
+
     fn draw_pagers(&self, view: HubsView<'_>, hero: &PmsMovie, env: &Env, p: Painter, measure: &dyn Measure) {
         // Follow the shelf's focus motion so the pager recedes and returns with the card.
         let p = if self.holds_page(0) {
@@ -4565,7 +4715,16 @@ impl<K: Fn(usize) -> HomeRowKind> ShelfColumn<K> {
     /// Continue Watching is a portrait poster row like the rest, too tall to share the
     /// grid page with the shelf under it, so no row gets a shallower rest: one rule.
     fn rest(&self, row: usize) -> f32 {
-        ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll())
+        // The shelf rests at [`PREVIEW_REST_Y`], below the sticky focus-preview header, not
+        // at `GRID_TOP_Y` under the top bar: that much less scroll, never past either end.
+        let at_grid_top = ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll());
+        let below_header = (at_grid_top - (PREVIEW_REST_Y - GRID_TOP_Y)).max(0.0);
+        // …but never so little scroll that the focused shelf's caption block falls past
+        // the bottom overscan edge (the shelf under a taller deck, near the document end).
+        let caption_floor = (GRID_TOP_Y + self.top(row, Some(row), band_open_of(false, self.policy))
+            + CARD_DY + self.style(row).h + ui_cards::TileLabel::height(true)
+            - (SCR_H - MARGIN_Y)).max(0.0);
+        below_header.max(caption_floor.min(at_grid_top))
     }
 
     /// The document's end, with the LAST shelf's band open.
@@ -4743,6 +4902,184 @@ fn hero_synopsis_text<'a>(hero: &'a PmsMovie, line: &Option<HeroLine<'a>>) -> Op
     }
 }
 
+/// The hero info area's provider-score row height (mark + score, Mẫu 1).
+const RATING_ROW_H: f32 = 46.0;
+
+/// One tech badge: one or two lines, its outline colour, and whether it is the gold 4K.
+struct TechBadge {
+    lines: Vec<&'static str>,
+    colour: [f32; 4],
+    gold: bool,
+    speaker: bool,
+}
+
+/// **The info header's tech badges**, only what the row data supports: resolution,
+/// Blu-ray source, Dolby Vision/HDR, codec, audio channels, audio/subtitle languages.
+/// Languages need `Stream[]` in the listing; where PMS omits it they simply don't appear.
+fn tech_badges(item: &PmsMovie) -> Vec<TechBadge> {
+    // A show/season/collection container has no video of its own to badge.
+    if !matches!(item.kind, 0 | 3) {
+        return Vec::new();
+    }
+    let mut out: Vec<TechBadge> = Vec::new();
+    macro_rules! push {
+        ($lines:expr, $colour:expr) => {
+            out.push(TechBadge { lines: $lines, colour: $colour, gold: false, speaker: false })
+        };
+    }
+    match item.video_resolution.as_deref() {
+        Some("4k") => out.push(TechBadge { lines: vec!["4K"], colour: theme::GOLD_BADGE_BORDER, gold: true, speaker: false }),
+        Some("1080") => push!(vec!["1080p"], theme::TEXT_PRIMARY),
+        Some("720") => push!(vec!["720p"], theme::TEXT_PRIMARY),
+        _ => {}
+    }
+    if item.bluray {
+        push!(vec!["BluRay"], theme::TECH_BLUE);
+    }
+    if item.dolby_vision {
+        push!(vec!["Dolby", "Vision"], theme::TECH_ORANGE);
+    } else if item.hdr {
+        push!(vec!["HDR"], theme::TECH_ORANGE);
+    }
+    match item.vcodec.to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "x265" => push!(vec!["H.265", "HEVC"], theme::TECH_GREEN),
+        "h264" | "avc" | "x264" => push!(vec!["H.264", "AVC"], theme::TECH_GREEN),
+        "av1" => push!(vec!["AV1"], theme::TECH_GREEN),
+        _ => {}
+    }
+    if let Some(ch) = item.audio_channels {
+        let label = match ch { 1 => "1.0", 2 => "2.0", 6 => "5.1", 8 => "7.1", _ => "" };
+        if !label.is_empty() {
+            out.push(TechBadge { lines: vec![label], colour: theme::TECH_GREY, gold: false, speaker: true });
+        }
+    }
+    let mut langs: Vec<&str> = Vec::new();
+    for code in item.audio_langs.iter().chain(item.sub_langs.iter()) {
+        if !langs.contains(&code.as_str()) {
+            langs.push(code.as_str());
+        }
+    }
+    for code in langs.into_iter().take(3) {
+        let (label, colour): (&'static str, [f32; 4]) = match code {
+            "eng" => ("ENG", theme::TECH_RED),
+            "vie" => ("VIE", theme::TECH_GREEN),
+            "jpn" => ("JPN", theme::TECH_GREY),
+            "kor" => ("KOR", theme::TECH_GREY),
+            "chi" | "zho" => ("CHI", theme::TECH_GREY),
+            _ => continue,
+        };
+        push!(vec![label], colour);
+    }
+    out
+}
+
+/// Draw the tech pills from `x` at row top `y`; returns the x after the last pill.
+/// Coloured 2px outline, translucent dark ground, white bold text (gold for 4K),
+/// rounded ~9px; two-line badges stack their lines small.
+fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &dyn Measure) -> f32 {
+    let mut x = x;
+    for badge in badges {
+        let two = badge.lines.len() > 1;
+        let size = if two { theme::size::MICRO } else { theme::size::LABEL };
+        let text_w = badge.lines.iter()
+            .map(|l| measure.width_str(l, size, true)).fold(0.0f32, f32::max);
+        let icon_w = if badge.speaker { 26.0 + theme::space::XS } else { 0.0 };
+        let w = icon_w + text_w + theme::space::MD * 2.0;
+        if x + w > MARGIN_X + HERO_COL_W {
+            break;
+        }
+        let pill = Rect::new(x, y, w, RATING_ROW_H);
+        p.rrect(pill, 9.0, 9.0, theme::POSTER_BADGE_BG);
+        p.rring(pill, 9.0, 2.0, badge.colour);
+        let mut text_x = x + theme::space::MD;
+        if badge.speaker {
+            plx_ui::icons::draw(p, Icon::Audio,
+                Rect::new(text_x, y + (RATING_ROW_H - 26.0) * 0.5, 26.0, 26.0), theme::TEXT_PRIMARY);
+            text_x += icon_w;
+        }
+        let ink = if badge.gold { theme::GOLD_BADGE_TEXT } else { theme::TEXT_PRIMARY };
+        let line_h = if two { RATING_ROW_H * 0.5 } else { RATING_ROW_H };
+        for (i, line) in badge.lines.iter().enumerate() {
+            if let Ok(text) = std::ffi::CString::new(*line) {
+                plx_ui::label::Label::new(text.as_ptr(), size, ink).bold()
+                    .h(plx_ui::label::HAlign::Center)
+                    .draw(p, Rect::new(text_x, y + line_h * i as f32, text_w, line_h));
+            }
+        }
+        x += w + theme::space::SM;
+    }
+    if badges.is_empty() { x } else { x + theme::space::SM }
+}
+
+/// Draw provider score cells (coloured mark + bold score) from `x` at row top `y`.
+fn draw_rating_cells(p: Painter, x: f32, y: f32,
+    badges: &[(Option<plx_data::metadata::RatingArt>, String)], measure: &dyn Measure) {
+    const MARK_D: f32 = 30.0;
+    let mut x = x;
+    for (art, label) in badges {
+        if let Some(art) = art {
+            if *art == plx_data::metadata::RatingArt::Imdb {
+                plx_ui::icons::draw(p, Icon::Star,
+                    Rect::new(x, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), theme::RATING_CERTIFIED);
+                x += MARK_D + theme::space::XS;
+            }
+            for (mask, tint) in super::registry::captions::rating_mark(*art) {
+                plx_ui::icons::draw(p, *mask,
+                    Rect::new(x, y + (RATING_ROW_H - MARK_D) * 0.5, MARK_D, MARK_D), *tint);
+            }
+            if !super::registry::captions::rating_mark(*art).is_empty() {
+                x += MARK_D + theme::space::XS;
+            }
+        }
+        if let Ok(text) = std::ffi::CString::new(label.as_str()) {
+            let w = measure.width(&text, theme::size::LABEL, true);
+            plx_ui::label::Label::new(text.as_ptr(), theme::size::LABEL, theme::TEXT_PRIMARY)
+                .bold().draw(p, Rect::new(x, y, w, RATING_ROW_H));
+            x += w + theme::space::LG;
+        }
+    }
+}
+
+/// **A poster's rating pills**, from the flat rating pair the hub row already carries
+/// (`sort_info.rating`/`rating_image` for the critic score, `audience_rating`/
+/// `audience_image` for the audience one — the same fields Detail's badges read, in
+/// `metadata::convert_ratings`' flat branch). IMDb quotes out of ten; Rotten Tomatoes
+/// (critic tomato, audience popcorn) and TMDB quote percentages. Only scores the server
+/// sent appear: a critic score whose provider image is missing or unknown is not badged
+/// (its units would be a guess), while an audience score with no image still reads as
+/// the audience's own number. IMDb leads, then the tomato, the popcorn, TMDB.
+fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::RatingArt>, String)> {
+    use plx_data::metadata::RatingArt as A;
+    use plx_ui::fmt::RatingScale;
+    let info = item.sort_info.as_ref();
+    let slots = [
+        (info.and_then(|i| i.rating), info.map_or("", |i| i.rating_image.as_str()), true),
+        (item.audience_rating.map(f64::from), info.map_or("", |i| i.audience_image.as_str()), false),
+    ];
+    let mut ranked: Vec<(u8, Option<A>, String)> = Vec::new();
+    for (value, image, critic) in slots {
+        let Some(value) = value.filter(|v| v.is_finite() && *v > 0.0) else { continue };
+        let art = A::from_image(image);
+        // The mark IS the provider for RT (tomato / popcorn); IMDb and TMDB have no
+        // verdict glyph, so their name rides in the pill as text.
+        let (rank, label) = match art {
+            Some(A::Imdb) => (0, plx_ui::fmt::rating_score(RatingScale::OutOfTen, value)),
+            Some(A::TomatoFresh | A::TomatoCertified | A::TomatoRotten) =>
+                (1, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            Some(A::PopcornUpright | A::PopcornSpilled) =>
+                (2, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            Some(A::Tmdb) => (3, format!("TMDB {}", plx_ui::fmt::rating_score(RatingScale::Percent, value))),
+            None if !critic => (4, format!("Aud {}", plx_ui::fmt::rating_score(RatingScale::OutOfTen, value))),
+            None => continue,
+        };
+        if !ranked.iter().any(|(r, _, _)| *r == rank) {
+            ranked.push((rank, art, label));
+        }
+    }
+    ranked.sort_by_key(|(rank, _, _)| *rank);
+    ranked.into_iter().map(|(_, art, label)| (art, label)).collect()
+}
+
 /// **Home's hero text** (owner's board CW-13 v2, plus the focus preview's info): the title
 /// (clearLogo, or its typed fallback), the metadata band beneath it, and the short synopsis
 /// under that. The identity band is one line in reading ink. A premise can wrap.
@@ -4763,10 +5100,21 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     match line {
         Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating }) => {
             let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, HOME_LABEL_H);
-            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres, &score], quality.as_deref(), range, rating, measure);
+            let _ = (quality, range);
+            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres, &score], None, None, rating, measure);
+            // Prominent provider scores (Mẫu 1, Plex-like coloured marks) under the
+            // metadata band; the ladder reserved the row when any score exists.
+            let badges = poster_rating_badges(hero);
+            let tech = tech_badges(hero);
+            let mut below = block.y + HOME_LABEL_H + theme::space::SM;
+            if !badges.is_empty() || !tech.is_empty() {
+                let after_tech = draw_tech_badges(p, MARGIN_X, below, &tech, measure);
+                draw_rating_cells(p, after_tech, below, &badges, measure);
+                below += RATING_ROW_H + theme::space::SM;
+            }
             if let Some(synopsis) = synopsis {
                 home_synopsis(synopsis).draw(p, Rect::new(
-                    MARGIN_X, block.y + HOME_LABEL_H + theme::space::SM, theme::hero::HOME_SYNOPSIS_W, 0.0));
+                    MARGIN_X, below, theme::hero::HOME_SYNOPSIS_W, 0.0));
             }
         }
         Some(HeroLine::Premise(premise)) => {
@@ -4788,7 +5136,9 @@ fn hero_title(hero: &PmsMovie) -> &str {
 fn hero_ladder(hero: &PmsMovie) -> (plx_ui::landing_hero::HomeStack, Option<HeroLine<'_>>) {
     let line = hero_line(hero);
     let block_h = match &line {
-        Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H + hero_synopsis_text(hero, &line)
+        Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H
+            + if poster_rating_badges(hero).is_empty() && tech_badges(hero).is_empty() { 0.0 } else { theme::space::SM + RATING_ROW_H }
+            + hero_synopsis_text(hero, &line)
             .map_or(0.0, |s| theme::space::SM + home_synopsis(s).measure_h(theme::hero::HOME_SYNOPSIS_W))),
         Some(HeroLine::Premise(premise)) => Some(home_synopsis(premise).measure_h(theme::hero::HOME_SYNOPSIS_W)),
         None => None,

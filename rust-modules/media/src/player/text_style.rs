@@ -268,6 +268,12 @@ pub const BE_VIETNAM_PRO_CAP_EM: f64 = 740.0 / 1000.0;
 /// Roboto Bold: upm 2048, win 1946 + 512, cap height 1456.
 pub const ROBOTO_WIN_EM: f64 = (1946.0 + 512.0) / 2048.0;
 pub const ROBOTO_CAP_EM: f64 = 1456.0 / 2048.0;
+/// Montserrat Bold: upm 1000, win 1109 + 453, cap height 700.
+pub const MONTSERRAT_WIN_EM: f64 = (1109.0 + 453.0) / 1000.0;
+pub const MONTSERRAT_CAP_EM: f64 = 700.0 / 1000.0;
+/// Nunito Bold: upm 1000, win 1077 + 300, cap height 705.
+pub const NUNITO_WIN_EM: f64 = (1077.0 + 300.0) / 1000.0;
+pub const NUNITO_CAP_EM: f64 = 705.0 / 1000.0;
 
 impl FontFace {
     /// The face of a viewer's pick.
@@ -296,14 +302,9 @@ impl FontFace {
                 cap_em: 711.0 / 1000.0,
                 drawn: None,
             },
-            SubtitleFont::Arimo => FontFace {
-                family: "Arimo",
-                bold: true,
-                files: FaceFiles::Bundled(&["subfont-arimo-bold.ttf"]),
-                win_em: ARIMO_WIN_EM,
-                cap_em: ARIMO_CAP_EM,
-                drawn: Some(Drawn::named(&["Hebrew"], true, false)),
-            },
+            // Removed pick: a saved value is mapped to the default by the preference
+            // reader; anything else reaching here draws the default face.
+            SubtitleFont::Arimo => FontFace::of(SubtitleFont::BeVietnamPro),
             // Latin and Vietnamese only: a Greek or Cyrillic subtitle falls back letter by letter.
             SubtitleFont::BeVietnamPro => FontFace {
                 family: "Be Vietnam Pro",
@@ -320,6 +321,24 @@ impl FontFace {
                 win_em: ROBOTO_WIN_EM,
                 cap_em: ROBOTO_CAP_EM,
                 drawn: Some(Drawn::named(&[], true, false)),
+            },
+            // Latin (Vietnamese included) and Cyrillic, no Greek: Greek falls back letter by letter.
+            SubtitleFont::Montserrat => FontFace {
+                family: "Montserrat",
+                bold: true,
+                files: FaceFiles::Bundled(&["subfont-montserrat-bold.ttf"]),
+                win_em: MONTSERRAT_WIN_EM,
+                cap_em: MONTSERRAT_CAP_EM,
+                drawn: Some(Drawn::named(&[], false, false)),
+            },
+            // Latin (Vietnamese included) and Cyrillic, no Greek.
+            SubtitleFont::Nunito => FontFace {
+                family: "Nunito",
+                bold: true,
+                files: FaceFiles::Bundled(&["subfont-nunito-bold.ttf"]),
+                win_em: NUNITO_WIN_EM,
+                cap_em: NUNITO_CAP_EM,
+                drawn: Some(Drawn::named(&[], false, false)),
             },
         }
     }
@@ -553,7 +572,7 @@ pub struct TextStyle {
 
 impl Default for TextStyle {
     fn default() -> Self {
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter,
+        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::BeVietnamPro,
             outline_tone: SubtitleOutlineTone::Black, outline_width: SubtitleOutlineWidth::DEFAULT, force_bottom: false }
     }
 }
@@ -919,7 +938,7 @@ mod tests {
         assert_eq!(style.font, SubtitleFont::Inter, "the header, the line spacing and the faces handed libass are Inter's");
         let read = Some(Drawn { scripts: 0, greek_cyrillic: true, cjk: false });
         assert_eq!(drawn_font(SubtitleFont::LgDisplay, read), SubtitleFont::LgDisplay, "read at boot: the set's own face");
-        assert_eq!(drawn_font(SubtitleFont::Arimo, None), SubtitleFont::Arimo, "a face the package ships is always there");
+        assert_eq!(drawn_font(SubtitleFont::Montserrat, None), SubtitleFont::Montserrat, "a face the package ships is always there");
     }
 
     #[test]
@@ -1044,7 +1063,7 @@ mod tests {
                 assert!(name.chars().all(|c| c.is_whitespace() || coverage.contains(c as u32)), "{font:?} lacks a letter of {code}'s name {name:?}");
             }
             // the Vietnamese faces draw Vietnamese whole, stacked diacritics included
-            if matches!(font, SubtitleFont::BeVietnamPro | SubtitleFont::Roboto) {
+            if matches!(font, SubtitleFont::BeVietnamPro | SubtitleFont::Roboto | SubtitleFont::Montserrat | SubtitleFont::Nunito) {
                 let viet = "Chẳng cần kỹ xảo, vẫn rõ từng chữ";
                 assert!(viet.chars().all(|c| coverage.contains(c as u32)), "{font:?} lacks a letter of {viet:?}");
             }
@@ -1054,7 +1073,8 @@ mod tests {
             let noto = plx_base::fontcov::of_file(&pkg.join("fonts/subs").join(f["file"].as_str().unwrap())).expect("a Noto face");
             assert!(Drawn::of_coverage(&noto).draws(Letters::Script(i)), "{} lacks its own common letters", SCRIPT_LANGUAGES[i].0);
         }
-        assert!(falls_back(SubtitleFont::Arimo, "ara", None) && !falls_back(SubtitleFont::Arimo, "heb", None));
+        assert!(falls_back(SubtitleFont::Montserrat, "ara", None) && falls_back(SubtitleFont::Montserrat, "heb", None));
+        assert!(falls_back(SubtitleFont::Nunito, "ell", None) && !falls_back(SubtitleFont::Nunito, "vie", None));
         assert!(falls_back(SubtitleFont::BeVietnamPro, "rus", None) && falls_back(SubtitleFont::BeVietnamPro, "ell", None));
         assert!(!falls_back(SubtitleFont::BeVietnamPro, "vie", None) && !falls_back(SubtitleFont::Roboto, "vie", None));
         assert!(!falls_back(SubtitleFont::Roboto, "rus", None));

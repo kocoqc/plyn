@@ -2687,6 +2687,8 @@ pub fn subtitle_font_label(font: SubtitleFont) -> &'static str {
         SubtitleFont::Arimo => msg::settings_subtitle_style_font_arimo(),
         SubtitleFont::BeVietnamPro => msg::settings_subtitle_style_font_be_vietnam_pro(),
         SubtitleFont::Roboto => msg::settings_subtitle_style_font_roboto(),
+        SubtitleFont::Montserrat => msg::settings_subtitle_style_font_montserrat(),
+        SubtitleFont::Nunito => msg::settings_subtitle_style_font_nunito(),
     }
 }
 

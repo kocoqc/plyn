@@ -797,7 +797,19 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
             let file = p0.file.to_ascii_lowercase();
             m.bluray = ["bluray", "blu-ray", "bdrip", "bdremux", "bdmv"].iter().any(|t| file.contains(t));
             for stream in &p0.stream {
-                let code = stream.language_code.trim().to_ascii_lowercase();
+                // External/sidecar subtitles (streamType 3 with a delivery
+                // `key`, e.g. a .srt beside the film) count exactly like
+                // embedded ones; some carry only a BCP-47 `languageTag`.
+                let mut code = stream.language_code.trim().to_ascii_lowercase();
+                if code.is_empty() || code == "und" {
+                    code = stream.language_tag.trim().to_ascii_lowercase()
+                        .split(['-', '_']).next().unwrap_or_default().to_string();
+                    code = match code.as_str() {
+                        "en" => "eng".to_string(),
+                        "vi" => "vie".to_string(),
+                        _ => code,
+                    };
+                }
                 if code.is_empty() || code == "und" {
                     continue;
                 }
@@ -2500,6 +2512,125 @@ fn fetch_library_rows(
     )
 }
 
+/// Copy a representative episode's media facts onto its show/season card,
+/// so the Home header can badge the container (4K / codec / channels…)
+/// like a movie. Identity, art and counts stay the container's own.
+fn with_episode_facts(card: &PmsMovie, episode: &PmsMovie) -> PmsMovie {
+    let mut out = card.clone();
+    out.video_resolution = episode.video_resolution.clone();
+    out.hdr = episode.hdr;
+    out.dolby_vision = episode.dolby_vision;
+    out.vcodec = episode.vcodec.clone();
+    out.acodec = episode.acodec.clone();
+    out.audio_channels = episode.audio_channels;
+    out.audio_langs = episode.audio_langs.clone();
+    out.sub_langs = episode.sub_langs.clone();
+    out.bluray = episode.bluray;
+    out
+}
+
+/// A movie/episode card whose listing carried no stream languages:
+/// hub listings strip `Stream[]`, so its ENG/VIE badges would stand
+/// missing beside a film that plainly has subtitles.
+fn needs_language_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && card.audio_langs.is_empty() && card.sub_langs.is_empty()
+}
+
+/// Fill only the language facts a card lacks from its full metadata
+/// record (external/sidecar subtitle streams included — `parse_item`
+/// reads every streamType-3 stream, keyed or embedded alike).
+fn with_language_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
+    let mut out = card.clone();
+    if out.audio_langs.is_empty() { out.audio_langs = full.audio_langs.clone(); }
+    if out.sub_langs.is_empty() { out.sub_langs = full.sub_langs.clone(); }
+    out
+}
+
+/// The episode that speaks for a show/season card: a show's next-to-watch
+/// (`includeOnDeck=1` on its background metadata read), else its first
+/// season's first episode; a season's first episode. `None` on any
+/// failure — the card simply keeps no format badges.
+fn representative_episode(c: &plx_plex::plex::Client, kind: c_int, rk: &str)
+    -> Option<plx_plex::plex::Metadata>
+{
+    if kind == KIND_SHOW {
+        if let Some(ep) = c.metadata_background(rk)
+            .and_then(|m| m.on_deck).and_then(|hub| hub.metadata)
+        {
+            return Some(*ep);
+        }
+        let season = c.children_paged(rk, 0, 1)?
+            .metadata.into_iter().next()?;
+        return c.children_paged(&season.rating_key, 0, 1)?
+            .metadata.into_iter().next();
+    }
+    c.children_paged(rk, 0, 1)?.metadata.into_iter().next()
+}
+
+/// **Format/language badges for Home cards** (owner, 2026-12-15):
+/// TV Shows and Recently Added TV rows hold containers, which carry no
+/// `Media`; hub listings strip `Stream[]`, so movie/episode cards can
+/// carry format facts yet no ENG/VIE language badges (Spider-Man in
+/// Continue Watching). Each unique card that lacks facts is enriched —
+/// containers from their representative episode, movies/episodes from
+/// their own background metadata record (sidecar subtitles included) —
+/// fetched beside the hubs in a few lanes, deduped and capped;
+/// failures leave the card as it was and never fail Home. Continue
+/// Watching cards are considered first: that row heads Home.
+fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBuild) {
+    let mut wanted: Vec<(String, c_int)> = Vec::new();
+    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int)>| {
+        let container = matches!(item.kind, KIND_SHOW | KIND_SEASON)
+            && item.vcodec.is_empty() && !item.rk.is_empty();
+        if (container || needs_language_enrich(item))
+            && !wanted.iter().any(|(rk, _)| rk == &item.rk)
+        {
+            wanted.push((item.rk.clone(), item.kind));
+        }
+    };
+    for item in &build.cw { consider(&item.m, &mut wanted); }
+    for shelf in &build.shelves {
+        for item in &shelf.items { consider(item, &mut wanted); }
+    }
+    if wanted.is_empty() { return; }
+    wanted.truncate(96);
+    let facts: std::collections::HashMap<String, PmsMovie> = std::thread::scope(|scope| {
+        let lanes: Vec<_> = wanted.chunks(8).map(|chunk| {
+            let chunk: Vec<(String, c_int)> = chunk.to_vec();
+            plx_base::task::beside(scope, "hubs-card-facts", move || {
+                chunk.iter().filter_map(|(rk, kind)| {
+                    let record = if matches!(*kind, KIND_SHOW | KIND_SEASON) {
+                        representative_episode(c, *kind, rk)
+                    } else {
+                        c.metadata_background(rk)
+                    };
+                    record.map(|ep| (rk.clone(), parse_item(&ep, sid)))
+                }).collect::<Vec<_>>()
+            })
+        }).collect();
+        lanes.into_iter().flat_map(|lane| lane.finish()).collect()
+    });
+    if facts.is_empty() { return; }
+    let apply = |item: &Arc<PmsMovie>| -> Option<Arc<PmsMovie>> {
+        facts.get(&item.rk).map(|full| Arc::new(
+            if matches!(item.kind, KIND_SHOW | KIND_SEASON) {
+                with_episode_facts(item, full)
+            } else {
+                with_language_facts(item, full)
+            }))
+    };
+    for item in &mut build.cw {
+        if let Some(enriched) = apply(&item.m) { item.m = enriched; }
+    }
+    for shelf in &mut build.shelves {
+        for item in &mut shelf.items {
+            if let Some(enriched) = apply(item) { *item = enriched; }
+        }
+    }
+}
+
 fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)], sorts: &[(i64, String)]) -> Option<SourceBuild> {
     let (build, cw, vietnam, library_rows) = std::thread::scope(|s| {
         let cw = plx_base::task::beside(s, "hubs-deck", move || c.continue_watching(HUB_FETCH_COUNT));
@@ -2523,6 +2654,7 @@ fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, Stri
     for shelf in [shows, vietnam, movies].into_iter().flatten() {
         build.shelves.insert(0, shelf);
     }
+    enrich_cards(c, sid, &mut build);
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
     Some(build)
 }
@@ -5333,6 +5465,43 @@ mod caption_fact_tests {
     fn a_show_carries_its_season_and_episode_counts() {
         let m = row(r#"{"type":"show","title":"S","childCount":3,"leafCount":30,"viewedLeafCount":12}"#);
         assert_eq!((m.child_count, m.leaf_count, m.viewed_leaf_count), (3, Some(30), Some(12)));
+    }
+
+    #[test]
+    fn episode_facts_badge_their_show_without_renaming_it() {
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S","childCount":2}"#);
+        let ep = row(r#"{"type":"episode","ratingKey":"10","title":"E1",
+            "Media":[{"videoResolution":"1080","videoCodec":"h264","audioCodec":"aac",
+            "audioChannels":2,"Part":[{"file":"/tv/S/S01E01.mkv",
+            "Stream":[{"streamType":2,"languageCode":"vie"}]}]}]}"#);
+        let out = with_episode_facts(&show, &ep);
+        assert_eq!((out.kind, out.rk.as_str(), out.title.as_str()), (KIND_SHOW, "9", "S"));
+        assert_eq!(out.video_resolution.as_deref(), Some("1080"));
+        assert_eq!((out.vcodec.as_str(), out.audio_channels), ("h264", Some(2)));
+        assert_eq!(out.audio_langs, ["vie"]);
+    }
+
+    #[test]
+    fn a_movie_without_stream_languages_is_enriched_from_its_metadata() {
+        // Hub listings strip Stream[]: format facts arrive, languages do not.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Media":[{"videoResolution":"4k","videoCodec":"hevc","audioChannels":6,
+            "Part":[{"file":"/movies/spider.mkv"}]}]}"#);
+        assert!(needs_language_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Media":[{"videoResolution":"4k","Part":[{"file":"/movies/spider.mkv",
+            "Stream":[{"streamType":2,"languageCode":"eng"},
+                      {"streamType":3,"languageCode":"vie","codec":"srt","key":"/library/streams/9"},
+                      {"streamType":3,"languageTag":"en-US","codec":"srt","key":"/library/streams/10"}]}]}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.sub_langs, ["vie", "eng"]);
+        assert_eq!(out.audio_langs, ["eng"]);
+        assert_eq!((out.rk.as_str(), out.vcodec.as_str()), ("42", "hevc"));
+        // A card that already carries languages is not refetched.
+        assert!(!needs_language_enrich(&out));
+        // Containers keep their own representative-episode path.
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S"}"#);
+        assert!(!needs_language_enrich(&show));
     }
 
     #[test]

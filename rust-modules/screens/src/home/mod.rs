@@ -171,17 +171,14 @@ fn shelf_row_alpha(row: usize, focused: Option<usize>, sp: f32) -> f32 {
     shelf_row_alpha_at(row, focused, sp, PREVIEW_REST_Y)
 }
 
-/// [`shelf_row_alpha`] at the row's live `base_y`: on the grid page a row
-/// stands by how near its rest line it is, so a row change crossfades the
-/// outgoing shelf out as the incoming one scrolls in — neither vanishes in
-/// one frame (the grey void under the header) nor stands whole once settled
-/// (only the focused row does: its neighbours rest a pitch away, alpha 0).
-fn shelf_row_alpha_at(row: usize, focused: Option<usize>, sp: f32, base_y: f32) -> f32 {
+/// [`shelf_row_alpha`] at the row's live `base_y`. On the grid page
+/// (`sp` 1) a non-focused row is GONE at once — no crossfade: the outgoing
+/// shelf ghosted faintly behind the header/backdrop while scrolling down
+/// (owner photo, 2026-12-15). Only the dive itself fades it, so the hero
+/// page keeps its peeking shelf.
+fn shelf_row_alpha_at(row: usize, focused: Option<usize>, sp: f32, _base_y: f32) -> f32 {
     match focused {
-        Some(f) if f != row => {
-            let near = (1.0 - (base_y - PREVIEW_REST_Y).abs() / ROW_PITCH).clamp(0.0, 1.0);
-            ((1.0 - sp) + sp * near).clamp(0.0, 1.0)
-        }
+        Some(f) if f != row => (1.0 - sp).clamp(0.0, 1.0),
         _ => 1.0,
     }
 }
@@ -1207,6 +1204,9 @@ pub struct HomeScreen {
     /// while focus is on Play or the strip, so leaving a poster never swaps
     /// the header back to an earlier one. Paint/input state, not canon.
     header_item: Option<(plx_plex::plex::ServerId, String)>,
+    /// Whether that card stands in the Continue Watching row: the Play
+    /// button stands only there (owner, 2026-12-15), never on rows below.
+    header_in_deck: bool,
     /// The card Down from Play returns to: the one focus left for Play (or
     /// last rested on). Not canon, like `header_item`.
     play_return: Option<u32>,
@@ -1272,6 +1272,7 @@ impl HomeScreen {
             tint: HeroTint::default(),
             preview_art: None,
             header_item: None,
+            header_in_deck: false,
             play_return: None,
             preview_fade: PreviewFade::new(),
             backdrop: Backdrop::new(),
@@ -2019,6 +2020,15 @@ impl HomeScreen {
 
     /// The title the Play button acts on, if it stands at all.
     fn play_item<'a>(&self, view: HubsView<'a>) -> Option<&'a PmsMovie> {
+        // Play stands only for Continue Watching: once focus rests on a
+        // card below it, no Play; before any card, the first row stands
+        // only when it IS the deck.
+        let in_deck = if self.header_item.is_some() {
+            self.header_in_deck
+        } else {
+            self.rows.first().is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching)
+        };
+        if !in_deck { return None; }
         self.standing_item(view).filter(|item| Self::playable(item))
     }
 
@@ -2138,6 +2148,30 @@ impl HomeScreen {
         if let Some(page) = view.hero(next) {
             plx_base::eventlog::log(&format!("home: hero page slot {next} rk={}", page.item.rk));
         }
+        true
+    }
+
+    /// **Left/Right on the Play button walks Continue Watching** (owner,
+    /// 2026-12-15): the header, backdrop and Play retitle to the previous /
+    /// next film in the deck, focus staying on Play; Down then seats on
+    /// that film's poster. Ends clamp — no wrap.
+    fn step_deck(&mut self, view: HubsView<'_>, dir: i32) -> bool {
+        let Some(row) = self.rows.iter()
+            .position(|r| r.identity == HomeHubIdentity::ContinueWatching) else {
+            return false;
+        };
+        let Some(hub) = self.hub(view, row) else { return false };
+        if hub.items.is_empty() { return false; }
+        let current = self.header_item.as_ref()
+            .and_then(|id| hub.items.iter().position(|m| m.sid == id.0 && m.rk == id.1))
+            .unwrap_or(0);
+        let next = (current as i32 + dir).clamp(0, hub.items.len() as i32 - 1) as usize;
+        if next == current && self.header_item.is_some() { return false; }
+        let item = &hub.items[next];
+        self.header_item = Some((item.sid, item.rk.clone()));
+        self.header_in_deck = true;
+        self.preview_art = Some((item.sid, item.rk.clone()));
+        self.play_return = self.rows[row].elem_at_col(next);
         true
     }
 
@@ -2616,8 +2650,10 @@ impl HomeScreen {
             .and_then(|(r, c)| self.item_at(view, r, c));
         let focus_loc = self.focused_loc(visible_focus);
         let preview = self.preview_focus(view, focus_loc);
-        if let (Some(item), Some(Located::Item(..))) = (preview, focus_loc) {
+        if let (Some(item), Some(Located::Item(row, _))) = (preview, focus_loc) {
             self.header_item = Some((item.sid, item.rk.clone()));
+            self.header_in_deck = self.rows.get(row)
+                .is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching);
             self.play_return = visible_focus.map(|key| key.elem);
         }
         // Under a cover (the item menu over a card) focus is the surface's, not the shelf's:
@@ -2887,9 +2923,9 @@ impl HomeScreen {
                 // The header Play button: the title the header names (the
                 // focused card, or the standing one while Play/strip holds
                 // focus), resumed at once into clean playback.
-                let focus = self.focused_loc(cx.focus.current);
-                let Some(item) = self.header_item_for(view, focus)
-                    .filter(|item| Self::playable(item)) else {
+                // Play stands only in Continue Watching: a press where it
+                // does not stand plays nothing.
+                let Some(item) = self.play_item(view) else {
                     return;
                 };
                 let resume_ns = plx_data::metadata::resume_ns(item.resume_ms, item.dur_ns / 1_000_000);
@@ -3757,7 +3793,7 @@ impl LogicalState for HomeScreen {
             // focus decision reads it, and it is not hashed (the way `status_ms` is not).
             hold_hint: _,
             // Wall-clock airing phase stamp of the Live TV row: invalidation tracker only.
-            live_clock_stamp: _, preview_art: _, header_item: _, play_return: _, preview_fade: _ } = self;
+            live_clock_stamp: _, preview_art: _, header_item: _, header_in_deck: _, play_return: _, preview_fade: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -4583,6 +4619,10 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 // header (or Play's title) back to the previous one.
                 if let Some(item) = self.preview_focus(H::hubs(cx), to_loc) {
                     self.header_item = Some((item.sid, item.rk.clone()));
+                    if let Some(Located::Item(row, _)) = to_loc {
+                        self.header_in_deck = self.rows.get(row)
+                            .is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching);
+                    }
                     self.play_return = Some(to.elem);
                 }
                 if *by == By::Script {
@@ -4700,7 +4740,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     if let Some(shelf) = self.grid.shelves.get_mut(row) { shelf.reset_page_requests(); }
                 }
                 if matches!(self.focused_loc(cx.focus.current), Some(Located::Hero(_)))
-                    && self.flip(H::hubs(cx), direction, &cx.press)
+                    && self.step_deck(H::hubs(cx), direction)
                 {
                     fx.invalidate(Provenance::Input);
                     Handled::Yes
@@ -4773,10 +4813,15 @@ impl<H: HomeLike> Screen<H> for HomeScreen {
         // next row, with a linked heading between its shelf and the one
         // above. First match wins, so Play's Down door (to the row it
         // returns to) precedes a linked first heading's.
+        // Down from the strip lands on Play only while it stands (focus
+        // last rested in Continue Watching, or nowhere yet); otherwise
+        // straight to the first row, since no Play stands below it.
+        let play_stands = self.header_item.is_none() || self.header_in_deck;
         out.push(Link {
             from: plx_ui::containers::tabs::STRIP,
             dir: Dir::Down,
-            to: HERO_GROUP,
+            to: if play_stands { HERO_GROUP }
+                else { self.rows.first().map_or(HERO_GROUP, |r| r.group) },
         });
         out.push(Link {
             from: HERO_GROUP,
@@ -5410,8 +5455,11 @@ struct TechBadge {
 /// Blu-ray source, Dolby Vision/HDR, codec, audio channels, audio/subtitle languages.
 /// Languages need `Stream[]` in the listing; where PMS omits it they simply don't appear.
 fn tech_badges(item: &PmsMovie) -> Vec<TechBadge> {
-    // A show/season/collection container has no video of its own to badge.
-    if !matches!(item.kind, 0 | 3) {
+    // A collection has no video to badge. A show/season badges from its
+    // representative episode's media facts, fetched with the hubs
+    // (`pms::enrich_cards`); without them the fields below are empty
+    // and no badge stands.
+    if item.kind == plx_data::pms::KIND_COLLECTION {
         return Vec::new();
     }
     let mut out: Vec<TechBadge> = Vec::new();

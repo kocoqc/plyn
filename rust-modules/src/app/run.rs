@@ -833,6 +833,7 @@ fn hud_model(
         sub_tone: plx_media::player::subtitle_tone(),
         sub_outline_tone: plx_media::route::subtitle_outline_tone(),
         sub_outline_width: plx_media::route::subtitle_outline_width(),
+        sub_force_bottom: plx_media::route::subtitle_force_bottom().is_on(),
         sub_sel: plx_media::player::desired_sub_idx(),
         controls: plx_appkit::player_hud::Controls::now(ps),
         chapters: !is_live && plx_appkit::chapters_panel::has_chapters(meta),

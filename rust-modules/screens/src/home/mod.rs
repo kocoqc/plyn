@@ -162,25 +162,53 @@ const PLAY_Y: f32 = 412.0;
 const GRID_CLIP_Y: f32 = PLAY_Y + HERO_CTRL_D + 2.0;
 
 /// **A shelf's draw alpha on the way to the grid page** (owner, 2026-12-15): once the dive
-/// lands, only the focused shelf stands — the rows above (and below) are hidden completely
-/// so their posters never cover the backdrop or the sticky header's description. They fade
-/// out with the dive (`sp`), so the hero page keeps its peeking first shelf, and with no
-/// shelf focused nothing is hidden.
+/// lands, the focused shelf stands and the NEXT row peeks below it (heading plus a poster
+/// sliver at the bottom edge, like Plex, so the viewer knows more content stands below) —
+/// the rows above and further below are hidden completely so their posters never cover the
+/// backdrop or the sticky header's description. They fade out with the dive (`sp`), so the
+/// hero page keeps its peeking first shelf, and with no shelf focused nothing is hidden.
+/// The peek is drawn before the 20% dim overlay, so it sits under the dim like every
+/// non-focused poster; only the focused poster repaints bright over it.
 #[cfg(test)]
 fn shelf_row_alpha(row: usize, focused: Option<usize>, sp: f32) -> f32 {
     shelf_row_alpha_at(row, focused, sp, PREVIEW_REST_Y)
 }
 
 /// [`shelf_row_alpha`] at the row's live `base_y`. On the grid page
-/// (`sp` 1) a non-focused row is GONE at once — no crossfade: the outgoing
-/// shelf ghosted faintly behind the header/backdrop while scrolling down
-/// (owner photo, 2026-12-15). Only the dive itself fades it, so the hero
-/// page keeps its peeking shelf.
+/// (`sp` 1) a row above the focused one (or past the peeking next row) is
+/// GONE at once — no crossfade: the outgoing shelf ghosted faintly behind
+/// the header/backdrop while scrolling down (owner photo, 2026-12-15).
+/// Only the dive itself fades it, so the hero page keeps its peeking shelf.
 fn shelf_row_alpha_at(row: usize, focused: Option<usize>, sp: f32, _base_y: f32) -> f32 {
     match focused {
-        Some(f) if f != row => (1.0 - sp).clamp(0.0, 1.0),
+        Some(f) if row != f && row != f + 1 => (1.0 - sp).clamp(0.0, 1.0),
         _ => 1.0,
     }
+}
+
+/// How much of the next row's posters shows at the bottom edge on the grid
+/// page (owner photo of Plex, 2026-12-15): its heading stands whole above
+/// the sliver, clear of the focused row's caption.
+const NEXT_ROW_PEEK_SLIVER: f32 = 28.0;
+/// The most [`shelf_peek_dy`] pulls a row up: enough for the two-line
+/// caption band's pitch, never so much that the peek heading reaches the
+/// focused row's posters.
+const NEXT_ROW_PEEK_PULL_MAX: f32 = 72.0;
+
+/// **The next row's peek pull** (owner, 2026-12-15): at rest one pitch under
+/// the focused row, the next row's heading barely crosses the bottom edge
+/// and its posters not at all, so it is DRAWN pulled up until a
+/// [`NEXT_ROW_PEEK_SLIVER`] of poster shows. Draw-only — layout, scroll
+/// targets and pointer stops keep the natural geometry (the peek takes no
+/// stops while a shelf holds focus). The pull is a function of `base_y`
+/// alone, easing out over the last stretch of travel, so a row scrolling
+/// into the focused rest (or out of it, becoming the peek) never jumps;
+/// the hero page (`sp` 0) is never pulled.
+fn shelf_peek_dy(base_y: f32, sp: f32) -> f32 {
+    let want = ((SCR_H - NEXT_ROW_PEEK_SLIVER) - (base_y + CARD_DY))
+        .clamp(-NEXT_ROW_PEEK_PULL_MAX, 0.0);
+    let travel = ((base_y - PREVIEW_REST_Y) / 240.0).clamp(0.0, 1.0);
+    want * travel * sp.clamp(0.0, 1.0)
 }
 
 /// **The snap the backdrop ART rides** (owner, 2026-12-15): while a shelf card holds
@@ -3494,7 +3522,12 @@ impl HomeScreen {
     /// left a heading already on screen undrawn until the first card pixel crossed the bottom
     /// edge, so it popped in mid-scroll.
     fn shelf_on_screen(&self, row: usize) -> bool {
-        let base_y = self.grid.base_y(row);
+        self.shelf_on_screen_dy(row, 0.0)
+    }
+
+    /// [`Self::shelf_on_screen`] at the row's drawn offset ([`shelf_peek_dy`]).
+    fn shelf_on_screen_dy(&self, row: usize, dy: f32) -> bool {
+        let base_y = self.grid.base_y(row) + dy;
         let top = heading_y(base_y, self.grid.lift(row));
         let bottom = base_y + self.row_style(row).h + self.grid.under_band(row);
         on_axis(top, bottom - top, SCR_H, 0.0)
@@ -3524,10 +3557,13 @@ impl HomeScreen {
             let Some(hub) = self.hub(view, row) else {
                 continue;
             };
-            if !self.shelf_on_screen(row) {
+            // The next row peeks: drawn pulled up so its heading and a poster
+            // sliver stand at the bottom edge ([`shelf_peek_dy`]).
+            let dy = shelf_peek_dy(self.grid.base_y(row), env.sp);
+            if !self.shelf_on_screen_dy(row, dy) {
                 continue;
             }
-            let row_y = self.grid.base_y(row);
+            let row_y = self.grid.base_y(row) + dy;
             let hy = heading_y(row_y, self.grid.lift(row));
             if ui_cards::heading_visible(p, hy) {
                 // The heading rides the page under the chrome, which stays: it fades by where it is
@@ -3560,11 +3596,11 @@ impl HomeScreen {
             }
             if let Some(shelf) = self.grid.shelves.get(row) {
                 if shelf.has_ghosts() {
-                    shelf.paint_ghosts(f, p, &self.ghost_source(shelf), self.section(row));
+                    shelf.paint_ghosts(f, p, &self.ghost_source(shelf), self.section_dy(row, dy));
                 }
                 let held = self.selection_grid(self.visible_focus(f.focus.current))
                     .filter(|(r, _)| *r == row).map(|(_, col)| col);
-                shelf.paint_resting_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), held);
+                shelf.paint_resting_held(f, p, &self.cards_with(f.cx, view, row), self.section_dy(row, dy), held);
             }
         }
         // The selected tile after every row, so its glow overlaps the neighbouring rows.
@@ -3577,8 +3613,14 @@ impl HomeScreen {
 
     /// Where row `row`'s tiles are drawn: the top of the tile (screen space), clipped under the top bar.
     fn section(&self, row: usize) -> SectionFrame {
+        self.section_dy(row, 0.0)
+    }
+
+    /// [`Self::section`] at the row's drawn offset ([`shelf_peek_dy`], draw only:
+    /// stops and placement keep the natural geometry).
+    fn section_dy(&self, row: usize, dy: f32) -> SectionFrame {
         SectionFrame {
-            y: self.grid.base_y(row) + CARD_DY,
+            y: self.grid.base_y(row) + dy + CARD_DY,
             clip: Rect::new(0.0, plx_ui::widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - plx_ui::widgets::TOP_BAR_BOTTOM),
             // what stands under this row's caption is the next shelf's heading, as it is drawn
             below_rise: self.grid.lift(row + 1),
@@ -3665,8 +3707,9 @@ impl HomeScreen {
                 // Other partially visible rows must not steal focus as they pass the pointer.
                 let row_focused = focused_row == Some(row_index);
                 // A row off screen has nothing to hit; only the focused one keeps its stops.
-                // On the grid page the other shelves are not drawn at all
-                // ([`shelf_row_alpha`]), so they take no pointer stops either.
+                // On the grid page the other shelves are not drawn — except the next
+                // row's peek ([`shelf_row_alpha`]), which is a signpost, not a target —
+                // so they take no pointer stops either.
                 if !row_focused && (focused_row.is_some() || !self.shelf_on_screen(row_index)) {
                     continue;
                 }

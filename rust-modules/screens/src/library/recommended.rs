@@ -52,7 +52,7 @@ use super::identity::{KeyRegion, KeyRegistry};
 use super::row_group;
 use crate::registry::{
     key_cap, tile_facts, AppFx, AppMsg, ContentArg, ContentReq, LibraryCmd, LibraryIdentity, LibraryLike,
-    LibraryMemory, LibraryReq, LibrarySectionIdentity, LibraryViewport, PageMemory, RowSeats,
+    LibraryMemory, LibraryReq, LibrarySectionIdentity, LibraryViewport, LoopReq, PageMemory, RowSeats,
     KEY_PRUNE_BATCH,
 };
 
@@ -961,6 +961,10 @@ impl RecommendedScreen {
                 LibraryReq::Play { sid: item.sid, rk: item.rk.clone(), resume_ns: plx_data::metadata::resume_ns(item.resume_ms, item.dur_ns / 1_000_000) }
             } else { LibraryReq::Detail { sid: item.sid, rk: item.rk.clone(), from_deck } };
             fx.push(Fx::App(AppFx::Library(req)));
+            return Handled::Yes;
+        }
+        if elem == plx_ui::widgets::TAB_KEY_SCAN {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
             return Handled::Yes;
         }
         use plx_ui::widgets::{TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST};

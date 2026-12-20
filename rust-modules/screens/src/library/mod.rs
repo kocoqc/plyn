@@ -40,7 +40,7 @@ use std::borrow::Cow;
 use plx_data::browse::{SecFetch, SecKind};
 use crate::registry::{
     AppFx, AppMsg, HomeTab, LibraryCmd, LibraryIdentity, LibraryLike, LibraryMemory,
-    LibraryReq, LibrarySectionIdentity, LibraryViewport, PageMemory,
+    LibraryReq, LibrarySectionIdentity, LibraryViewport, LoopReq, PageMemory,
 };
 use plx_data::stores::{StoreCmd, StoreId, StoreWork};
 use plx_data::stores::browse::{BrowseCmd, LibraryWork, SectionAddress};
@@ -1121,6 +1121,10 @@ impl LibraryScreen {
                 LibraryReq::ItemMenu { sid: item.sid, rk: item.rk.clone(), from_deck: false }
             } else { LibraryReq::Detail { sid: item.sid, rk: item.rk.clone(), from_deck: false } };
             fx.push(Fx::App(AppFx::Library(req)));
+            return Handled::Yes;
+        }
+        if elem == plx_ui::widgets::TAB_KEY_SCAN {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
             return Handled::Yes;
         }
         use plx_ui::widgets::{TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST};

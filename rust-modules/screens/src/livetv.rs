@@ -68,7 +68,7 @@ use plx_ui::fmt::{self, AiringPhase, Wall};
 use plx_ui::tile::Resume;
 use plx_ui::widgets::{AmbientWash, Art, PageGround, StatusKind, StatusOverlay};
 use plx_ui::{Env, Rect};
-use crate::registry::{captions, tile_facts, AppFx, AppMsg, ContentPanel, ContentReq, HomeReq, HomeTab, LiveTvLike, PlayIntent};
+use crate::registry::{captions, tile_facts, AppFx, AppMsg, ContentPanel, ContentReq, HomeReq, HomeTab, LiveTvLike, LoopReq, PlayIntent};
 
 pub(crate) mod browse;
 mod idents;
@@ -1503,6 +1503,10 @@ impl LiveTvScreen {
 
     /// A non-card element committed: the strip's pills and the chip.
     fn activate<H: LiveTvLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) -> Handled {
+        if elem == plx_ui::widgets::TAB_KEY_SCAN {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
+            return Handled::Yes;
+        }
         match Self::strip_press(elem) {
             Some(Some(out)) => self.route(out, fx),
             Some(None) => {}

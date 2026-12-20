@@ -2020,6 +2020,11 @@ pub enum LoopReq {
     /// Lab builds only, and it changes no route: the tester stays where they were and the toast
     /// says what happened.
     AccountSendDiagnostics,
+    /// The top strip's scan mark (owner, 2026-12-20): ask the household server(s)
+    /// to scan every library (`GET /library/sections/{id}/refresh` per section),
+    /// then reload Home's lists. The loop owns the worker and the feedback toast;
+    /// a screen only names the press.
+    ScanLibraries,
 }
 
 /// Any host that carries this bundle. The screens under `screens/` are written against it, so the

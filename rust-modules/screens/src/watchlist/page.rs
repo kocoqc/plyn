@@ -43,7 +43,7 @@ use super::header::{self, Count};
 use super::options::{ShowFilter, TypeFilter, WatchlistOptionsState};
 use super::readout::{draw_readout, unreachable_overlay, Readout};
 use super::tiles;
-use crate::registry::{AppFx, ContentArg, ContentLike, ContentReq, HomeTab};
+use crate::registry::{AppFx, ContentArg, ContentLike, ContentReq, HomeTab, LoopReq};
 
 /// One row of the snapshot the page draws: the stored row, its committed tile state and the
 /// matched copy a press opens (if any). Built by the app from `WatchlistView`.
@@ -1277,6 +1277,10 @@ impl WatchlistScreen {
     /// A non-card element activated, by an `Activate` (a `Bare` element, a pointer) or by a committed
     /// press on it (the strip's `Control` elements): Try again, the Sort & Filter pill, the strip.
     fn activate<H: ContentLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) -> Handled {
+        if elem == plx_ui::widgets::TAB_KEY_SCAN {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
+            return Handled::Yes;
+        }
         match elem {
             RETRY_ELEM => self.route(WatchlistOut::Retry, fx),
             PILL_ELEM => self.route(WatchlistOut::OpenOptions, fx),

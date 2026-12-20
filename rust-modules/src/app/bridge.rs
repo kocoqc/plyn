@@ -752,6 +752,8 @@ pub(crate) struct BridgeRetained {
     search: plx_data::stores::search::SearchSnapshot,
     chrome: super::chrome::ChromeSnapshot,
     chrome_selection: u32,
+    /// The strip scan mark's worker state (`app::library_scan`).
+    library_scan: super::library_scan::LibraryScan,
     /// App-owned boot prototype policy; no global navigation readback.
     pub(crate) blur_dissolve: bool,
     /// The shared top bar's render state — the strip's scroll/capsules/chip unfurl and the tab
@@ -1154,6 +1156,7 @@ impl BridgeRetained {
             search: reads.search,
             chrome: super::chrome::ChromeSnapshot::default(),
             chrome_selection: 0,
+            library_scan: Default::default(),
             blur_dissolve: false,
             strip: plx_ui::widgets::StripRender::new(),
             home_commands: std::collections::VecDeque::new(),
@@ -2995,6 +2998,18 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
 
     /// Synchronous addressed Hubs command against this owner's retained Browse directory. Used by
     /// callers outside the per-frame dispatch (server activation, boot).
+    /// The strip's scan mark pressed (`LoopReq::ScanLibraries`).
+    pub(crate) fn start_library_scan(&mut self) {
+        self.retained.library_scan.start();
+        self.retained.chrome.pulse(plx_ui::widgets::TAB_KEY_SCAN);
+    }
+
+    /// One frame's scan poll: `true` when Home's lists are owed a refetch
+    /// (the scan commands landed, or the delayed second refetch came due).
+    pub(crate) fn poll_library_scan(&mut self, now: u32) -> bool {
+        self.retained.library_scan.poll(now)
+    }
+
     pub(crate) fn hubs_run(&mut self, cmd: plx_data::stores::hubs::HubsCmd) -> plx_data::stores::StoreOutcome {
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
         let directory = self.retained.directory.view();
@@ -5615,6 +5630,8 @@ pub(crate) fn nav_tab(
                     Pill::LiveTv => HomeTab::LiveTv,
                     Pill::Section(plx_data::browse::SecKind::Movie) => HomeTab::Movies,
                     Pill::Section(plx_data::browse::SecKind::Show) => HomeTab::Shows,
+                    // The scan mark is an action, never a focus pill handed here.
+                    Pill::Scan => HomeTab::Home,
                 };
                 rig.home_command(HomeCmd::FocusStrip(want));
             }

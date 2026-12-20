@@ -178,6 +178,16 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
         self.clock_notice.poll();
         self.server_security_notice.poll(fr.now, matches!(app.route(), AppArg::Player));
+        // A landed library scan owes Home a refetch (and one more, delayed, for
+        // the items PMS finishes scanning after the first read).
+        if app.runtime.bridge(&mut app.bridge).poll_library_scan(fr.now) {
+            super::bridge::execute_endpoint_outcomes(
+                &mut app.pages,
+                app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
+            );
+            app.runtime.bridge(&mut app.bridge).browse_run(plx_data::stores::browse::BrowseCmd::HubsInvalidateAll);
+            log("home: hubs refresh queued after library scan");
+        }
         // What the hold hint has taught since last frame, written once to the install's session.
         let mut command = None;
         self.hint_taught.poll(app.runtime.auth_read().0.scope.0, &mut app.pages.input.hold_hint,
@@ -3568,6 +3578,11 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             }
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {
                 crate::lab::request_upload("menu", &resources.player.session, &resources.adapters.player);
+            }
+            // The strip's scan mark: the bridge owns the worker and the toast;
+            // the refetch it owes is polled in the frame pump below.
+            plx_screens::registry::LoopReq::ScanLibraries => {
+                bridge.start_library_scan();
             }
         }
         AppCommandOutcome::Completed

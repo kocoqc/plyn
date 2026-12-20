@@ -4254,6 +4254,10 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                                                      // The lab upload read-out, over everything, on every route — including the
                                                      // player, where the two branches above diverge and this one must not.
                     crate::lab::draw(lab_toast, diagnostics.frame_if_shown());
+                    // The library-scan notice, in-app (the TV's own toast never showed).
+                    if let Some(message) = bridge.library_scan_notice(fr.now) {
+                        super::library_scan::draw_notice(message);
+                    }
                     #[cfg(feature = "threadcheck")]
                     plx_ui::runtime_warning::draw(boot_initial.is_some());
                 });

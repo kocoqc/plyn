@@ -3000,7 +3000,7 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// callers outside the per-frame dispatch (server activation, boot).
     /// The strip's scan mark pressed (`LoopReq::ScanLibraries`).
     pub(crate) fn start_library_scan(&mut self) {
-        self.retained.library_scan.start();
+        self.retained.library_scan.start(super::clock::now());
         self.retained.chrome.pulse(plx_ui::widgets::TAB_KEY_SCAN);
     }
 
@@ -3008,6 +3008,11 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// (the scan commands landed, or the delayed second refetch came due).
     pub(crate) fn poll_library_scan(&mut self, now: u32) -> bool {
         self.retained.library_scan.poll(now)
+    }
+
+    /// The scan notice to draw this frame, if any.
+    pub(crate) fn library_scan_notice(&self, now: u32) -> Option<&'static str> {
+        self.retained.library_scan.notice(now)
     }
 
     pub(crate) fn hubs_run(&mut self, cmd: plx_data::stores::hubs::HubsCmd) -> plx_data::stores::StoreOutcome {

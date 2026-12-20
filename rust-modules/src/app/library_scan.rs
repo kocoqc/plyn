@@ -13,8 +13,11 @@
 //! later, because PMS scans asynchronously — the first refetch may predate the
 //! new items, and the notification feed covers whatever lands after the second.
 //!
-//! Feedback is the television's own toast, in the owner's words (no Vietnamese
-//! locale ships; `Mới thêm` and the exit confirmation set the precedent).
+//! Feedback is an IN-APP notice pill drawn by the frame loop, in the owner's
+//! words. The television's own toast was tried first and never showed on the
+//! owner's set (2026-12-21: pressed scan, no "Đang quét" / "Đã quét xong") —
+//! a jailed debug app's createToast is refused or swallowed, so the app draws
+//! its own. (No Vietnamese locale ships; `Mới thêm` set the precedent.)
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -48,14 +51,8 @@ fn outcome_message(outcome: Outcome) -> &'static str {
     }
 }
 
-/// Raise `message` off the frame thread (the toast call blocks for an LS2
-/// round trip, `clock_notice::send`'s rule).
-fn toast(message: &'static str) {
-    plx_base::task::spawn_small("library scan toast", move || {
-        let outcome = plx_os::tv::toast::toast(message);
-        plx_base::eventlog::log(&format!("library scan: toast {outcome:?}"));
-    });
-}
+/// How long the outcome notice stays up.
+const NOTICE_MS: u32 = 5_000;
 
 /// The household servers' clients, captured at the press: owned or Plex Home
 /// servers only. With none described (a dev/mock boot describes nobody), the
@@ -100,21 +97,24 @@ pub(crate) struct LibraryScan {
     pending: Option<Receiver<Outcome>>,
     /// When the second Home refetch is owed (frame clock, ms).
     refetch_at: Option<u32>,
+    /// The in-app notice: text + expiry (frame clock, ms). While a scan runs
+    /// it reads SCANNING and `poll` keeps pushing the expiry out.
+    notice: Option<(&'static str, u32)>,
 }
 
 impl LibraryScan {
     /// The press: start a scan, or say the one already running is still going.
-    pub(crate) fn start(&mut self) {
+    pub(crate) fn start(&mut self, now: u32) {
         if self.pending.is_some() {
-            toast(SCANNING);
+            self.show(SCANNING, now);
             return;
         }
         let clients = household_clients();
         if clients.is_empty() {
-            toast(outcome_message(Outcome::default()));
+            self.show(outcome_message(Outcome::default()), now);
             return;
         }
-        toast(SCANNING);
+        self.show(SCANNING, now);
         let (tx, rx) = std::sync::mpsc::channel();
         let started = plx_base::task::spawn_small("library scan", move || {
             let outcome = scan(&clients);
@@ -127,7 +127,7 @@ impl LibraryScan {
         if started {
             self.pending = Some(rx);
         } else {
-            toast(outcome_message(Outcome::default()));
+            self.show(outcome_message(Outcome::default()), now);
         }
     }
 
@@ -139,15 +139,15 @@ impl LibraryScan {
             match rx.try_recv() {
                 Ok(outcome) => {
                     self.pending = None;
-                    toast(outcome_message(outcome));
+                    self.show(outcome_message(outcome), now);
                     self.refetch_at = Some(now.wrapping_add(RESCAN_REFETCH_MS));
                     owed = true;
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.pending = None;
-                    toast(outcome_message(Outcome::default()));
+                    self.show(outcome_message(Outcome::default()), now);
                 }
-                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Empty) => self.show(SCANNING, now),
             }
         }
         if self.refetch_at.is_some_and(|at| now.wrapping_sub(at) < u32::MAX / 2) {
@@ -155,6 +155,15 @@ impl LibraryScan {
             owed = true;
         }
         owed
+    }
+
+    fn show(&mut self, message: &'static str, now: u32) {
+        self.notice = Some((message, now.wrapping_add(NOTICE_MS)));
+    }
+
+    /// The notice to draw this frame, if any.
+    pub(crate) fn notice(&self, now: u32) -> Option<&'static str> {
+        self.notice.filter(|(_, until)| now.wrapping_sub(*until) >= u32::MAX / 2).map(|(m, _)| m)
     }
 }
 
@@ -175,6 +184,21 @@ mod tests {
     }
 
     #[test]
+    fn the_notice_shows_while_scanning_and_expires_after_the_outcome() {
+        let mut scan = LibraryScan::default();
+        assert_eq!(scan.notice(0), None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        scan.pending = Some(rx);
+        scan.poll(1_000);
+        assert_eq!(scan.notice(1_000), Some(SCANNING), "visible in-app, not a system toast");
+        tx.send(Outcome { accepted: 1, refused: 0, failed: 0 }).unwrap();
+        scan.poll(2_000);
+        assert_eq!(scan.notice(2_000), Some("Đã quét xong"));
+        assert_eq!(scan.notice(2_000 + NOTICE_MS - 1), Some("Đã quét xong"));
+        assert_eq!(scan.notice(2_000 + NOTICE_MS), None, "then it goes away");
+    }
+
+    #[test]
     fn a_landed_outcome_owes_a_refetch_now_and_one_more_later() {
         let mut scan = LibraryScan::default();
         assert!(!scan.poll(1_000), "nothing running, nothing owed");
@@ -186,5 +210,22 @@ mod tests {
         assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS - 1), "the second refetch waits");
         assert!(scan.poll(2_000 + RESCAN_REFETCH_MS), "and then comes due once");
         assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS + 1), "once only");
+    }
+}
+
+/// Draw the notice pill top-centre, over everything. Same opaque ground as
+/// the lab read-out so it survives a bright backdrop.
+pub(crate) fn draw_notice(message: &str) {
+    use plx_ui::label::Label;
+    use plx_ui::{theme, Painter, Rect};
+    let w = 640.0;
+    let r = Rect::new((plx_ui::consts::SCR_W - w) / 2.0, 120.0, w, 72.0);
+    let p = Painter::root();
+    p.rect(r, 36.0, theme::PANEL_TOP, theme::PANEL_BOT, 0.0);
+    if let Ok(cs) = std::ffi::CString::new(message) {
+        Label::new(cs.as_ptr(), theme::size::BODY, theme::TEXT_PRIMARY).bold().draw(
+            p,
+            Rect::new(r.x + 24.0, r.y + 18.0, r.w - 48.0, 36.0),
+        );
     }
 }

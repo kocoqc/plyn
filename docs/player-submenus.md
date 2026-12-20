@@ -24,9 +24,13 @@ where every caption setting is stepped in a list panel over sample pictures.
   chevron; it hands off to the timing capsule) and Style. **Other languages:** one row per
   language A-Z; a single-track language is a direct pick row, a multi-track one is a "French, 3
   tracks" drill-in. **Language page:** Full / SDH / Forced / Commentary ranked, identical ones
-  numbered. **Style:** Size, Position, Color and Font drill into picker pages with checkmarks; a size or
-  position set between the named rungs in the editor reads its px ("40 px") on the Style page and adds
-  its own checked row at the foot of its picker. The last row, **Style editor**, is a button (no
+  numbered. **Style:** Size, Position, Color, Font, Outline and Outline width are stepper rows
+  adjusted in place over the playing film — LEFT/RIGHT step the focused field (Size and Position
+  read out in percent) and each step commits live, the panel staying open and playback never
+  pausing, so the caption changes on the picture at once. OK on a field opens its picker page
+  with checkmarks for a named rung in one press; a size or position set between the named rungs
+  in the editor adds its own checked row at the foot of its picker. BACK pops; LEFT on a live
+  stepper steps down instead of popping. The last row, **Style editor**, is a button (no
   chevron): OK closes the panel, pauses the playback (the page covers the picture) and opens Settings'
   **Subtitle style** page (`TrackOk::OpenStyle`; `screens::player::overlay` asks the loop for
   `SettingsPage::SubtitleStyle`). **A font that lacks the playing subtitle's letters says so**

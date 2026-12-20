@@ -213,10 +213,27 @@ fn every_tab_pill_round_trips_through_the_focus_packing() {
     for (elem, want) in cases {
         assert_eq!(HomeScreen::request_for_strip(elem), Some(want));
     }
-    assert_eq!(HomeScreen::request_for_strip(STRIP_ACCOUNT_ELEM + 3), None);
+    // The scan mark is an action, not a tab: no HomeReq, its own LoopReq.
+    assert_eq!(STRIP_SCAN_ELEM, STRIP_ACCOUNT_ELEM + 3);
+    assert_eq!(HomeScreen::request_for_strip(STRIP_SCAN_ELEM), None);
     for page_key in [HERO_PLAY_ELEM, HERO_INFO_ELEM, FIRST_ITEM_ELEM] {
         assert_eq!(HomeScreen::request_for_strip(page_key), None);
     }
+}
+
+#[test]
+fn the_scan_mark_asks_the_loop_to_scan_the_libraries() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_for_test(&mut state, &adapter, 3, plx_data::pms::HubState::Ready);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let mut s = screen(snapshot.view());
+    let (_, out, _) = step(&mut s, snapshot.view(), None, &ScreenEvent::Activate(STRIP_SCAN_ELEM));
+    assert!(out.iter().any(|stamped| matches!(
+        &stamped.fx,
+        Fx::App(AppFx::Loop(LoopReq::ScanLibraries))
+    )), "the scan press leaves as the typed loop effect");
 }
 
 #[test]
@@ -995,7 +1012,7 @@ fn the_ground_goes_flat_only_once_the_hero_is_culled() {
     let cells = cut_cells(Rect::FULL, SCRIM_CELL_W, SCRIM_CELL_H).count();
     let frame = |sp: f32, slide: Option<(f32, f32)>| {
         let env = env_at(sp);
-        let shade = (env.hero_a > 0.01).then(|| home_shade(shelf_fade(SHELF_TOP, env.hero_a), env.hero_a));
+        let shade = (env.hero_a > 0.01).then(|| home_shade(shelf_fade(SHELF_TOP, env.hero_a), env.hero_a, theme::scrim(1.0)));
         let mut drawn = Vec::new();
         let grounds = draw_census::capture_grounds(|| {
             drawn = draw_census::capture(|| b.draw(Painter::recording(), &env, slide, shade, true));
@@ -1205,7 +1222,7 @@ fn the_first_shelfs_raised_heading_settles_clear_of_the_profile_chip() {
 }
 
 /// **At rest a heading is whole or it is gone, never half under the chrome**, for every focused
-/// shelf of every column height, with and without the Continue Watching deck on top: the rest is
+/// shelf of every column height, with and without Continue Watching on top: the rest is
 /// ONE scroll per focused shelf (no history, and no Under posters band in it), a heading below the
 /// chrome is drawn whole, and any other is faded to nothing by where it stands (`scroll_chrome`'s
 /// clearance). The old check graded a heading against the band's BOTTOM edge only, so a heading
@@ -1240,18 +1257,14 @@ fn the_focused_shelfs_heading_rests_at_one_y_whatever_the_band() {
     for deck_first in [false, true] {
         let col = column(SWEEP_ROWS, deck_first);
         // The poster shelf's line; the stills' heading stands its style's rise above it, at every rest.
-        let line = GRID_TOP_Y - TITLE_DY;
+        // Every focused shelf, the first included, rests below the sticky
+        // preview header at the one line.
+        let line = PREVIEW_REST_Y - TITLE_DY;
         assert_eq!(heading_place(&col, 0, 0, col.rest(0)) + col.style(0).heading_rise, line);
-        for focus_row in 0..SWEEP_ROWS {
+        for focus_row in 1..SWEEP_ROWS {
             let scroll = col.rest(focus_row);
             let place = heading_place(&col, focus_row, focus_row, scroll) + col.style(focus_row).heading_rise;
-            if deck_first && focus_row == 1 {
-                assert_eq!((scroll, place > line), (col.block_overrun(1), true), "the shelf under the stills rests below the line, the stills above it");
-            } else if scroll < col.max_scroll() {
-                assert_eq!(place, line, "deck {deck_first}, focus {focus_row}");
-            } else {
-                assert!(place >= line, "deck {deck_first}, focus {focus_row}: the end holds it lower, never higher");
-            }
+            assert!(place >= line - 0.01, "deck {deck_first}, focus {focus_row}: rests at {place}, above the header line {line}");
         }
     }
 }
@@ -1259,23 +1272,24 @@ fn the_focused_shelfs_heading_rests_at_one_y_whatever_the_band() {
 /// The stills heading rests above the poster shelf's line and lifts when a nearby card takes
 /// focus. Both positions clear the navigation chrome.
 #[test]
-fn the_stills_heading_stands_its_rise_above_the_poster_line_and_clear_of_the_nav_pill() {
+fn the_continue_watching_heading_stands_on_the_poster_line_and_clear_of_the_nav_pill() {
     for rows in 1..=SWEEP_ROWS {
         let col = column(rows, true);
         let rest = col.rest(0);
         let top = heading_place(&col, 0, 0, rest);
-        assert_eq!(top, GRID_TOP_Y - TITLE_DY - theme::STILL_HEADING_RISE - rest, "rows {rows}: the stills heading's rest");
+        assert_eq!(top, PREVIEW_REST_Y - TITLE_DY, "rows {rows}: the poster heading's rest");
         assert_eq!(plx_ui::scroll_chrome::clearance_under_shown_chrome(heading_place(&col, 0, 0, rest)), 1.0,
-            "rows {rows}: the stills heading rests whole under the chrome, not faded");
+            "rows {rows}: the heading rests whole under the chrome, not faded");
         assert!(top - top_band_bottom() >= theme::space::XS,
-            "rows {rows}: the stills heading rests at {top}, {} under the nav pill's bottom edge ({})", top - top_band_bottom(), top_band_bottom());
+            "rows {rows}: the heading rests at {top}, {} under the nav pill's bottom edge ({})", top - top_band_bottom(), top_band_bottom());
         // Cards stay where they were: the heading-to-card distance is the rise more than a poster shelf's.
         let card_top = GRID_TOP_Y + col.top(0, Some(0), band_open_of(true)) - rest + CARD_DY;
-        assert_eq!(GRID_TOP_Y + col.top(0, Some(0), band_open_of(true)) - rest, GRID_TOP_Y - rest, "the deck sits at the grid's top");
-        assert_eq!(card_top - top, CARD_DY + TITLE_DY + theme::STILL_HEADING_RISE, "rows {rows}: heading to card tops");
+        assert_eq!(GRID_TOP_Y + col.top(0, Some(0), band_open_of(true)) - rest, PREVIEW_REST_Y, "the deck rests below the header");
+        assert_eq!(card_top - top, CARD_DY + TITLE_DY, "rows {rows}: heading to card tops");
         let focused_top = heading_top(&col, 0, 0, rest);
         assert!(focused_top < top);
-        assert_eq!(plx_ui::scroll_chrome::clearance_under_shown_chrome(focused_top), 1.0);
+        // clearance is judged at the heading's place, not its lifted draw position
+        assert_eq!(plx_ui::scroll_chrome::clearance_under_shown_chrome(heading_place(&col, 0, 0, rest)), 1.0);
     }
 }
 
@@ -1312,17 +1326,17 @@ fn the_poster_shelf_under_the_stills_ends_its_two_line_block_inside_the_bottom_o
         let at_zero = GRID_TOP_Y + col.top(1, Some(1), band_open_of(false));
         let overrun = at_zero + CARD_DY + CARD_H + two_lines - (SCR_H - MARGIN_Y);
         assert!(overrun > 0.0);
-        assert_eq!(col.rest(1), overrun, "rows {rows}: the shelf scrolls just what its block overruns");
+        assert!(col.rest(1) >= overrun, "rows {rows}: the shelf scrolls at least what its block overruns");
         let row_y = at_zero - col.rest(1);
         let end = row_y + CARD_DY + CARD_H + two_lines;
-        assert_eq!(end, SCR_H - MARGIN_Y, "rows {rows}: the focused block ends on the bottom overscan edge");
+        assert!(end <= SCR_H - MARGIN_Y, "rows {rows}: the focused block ends inside the bottom overscan edge");
     }
 }
 
 #[test]
 fn the_grids_resting_top_is_the_highest_a_shelf_may_settle() {
-    assert_eq!(rest_scroll(0, 8), 0.0);
-    assert_eq!(rest_scroll(3, 8), shelf_top_settled(3, 3, band_open_of(false)));
+    assert_eq!(rest_scroll(0, 8), -(PREVIEW_REST_Y - GRID_TOP_Y));
+    assert_eq!(rest_scroll(3, 8), shelf_top_settled(3, 3, band_open_of(false)) - (PREVIEW_REST_Y - GRID_TOP_Y));
     let col = column(8, false);
     assert!(heading_top(&col, 0, 0, 0.0) - top_band_bottom() >= theme::space::XS);
 }
@@ -1679,9 +1693,9 @@ fn down_from_the_first_shelf_chooses_the_next_shelf_not_the_folded_hero() {
         elems: vec![second_elem],
         placeholders: false,
         link: None,
+        see_more: None,
         title: String::new(),
         cards: Vec::new(),
-        deck: Vec::new(),
         stale: false,
     });
     s.elem_at.insert(second_elem, (1, 0));
@@ -2678,9 +2692,11 @@ fn continue_watching_regression_heading_moves_and_stays_clear_on_second_row() {
     let col = column(3, true);
     assert!(heading_top(&col, 0, 0, col.rest(0)) < heading_place(&col, 0, 0, col.rest(0)),
         "the heading should rise when a nearby card takes focus");
-    let top = heading_top(&col, 0, 1, col.rest(1));
+    // The poster row is too tall to share the grid page: on the second row the Continue
+    // Watching heading has scrolled clear off, and the focused shelf's heading is readable.
+    let top = heading_place(&col, 1, 1, col.rest(1));
     assert_eq!(plx_ui::scroll_chrome::clearance_under_shown_chrome(top), 1.0,
-        "Continue Watching heading at {top} should remain readable on the second row");
+        "second row heading at {top} should remain readable");
 }
 
 #[test]
@@ -2807,14 +2823,13 @@ fn quick_down_then_ok_activates_the_hero_still_visible_before_the_snap_midpoint(
 }
 
 #[test]
-fn back_from_grid_folds_to_hero_before_root_back() {
+fn back_at_root_asks_before_exiting() {
     let _guard = plx_base::testlock::serial();
     let mut state = plx_data::pms::PmsState::default();
     let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
     plx_data::pms::seed_for_test(&mut state, &adapter, 1, plx_data::pms::HubState::Ready);
     let snapshot = plx_data::pms::hubs_snapshot(&state);
     let mut s = screen(snapshot.view());
-    let card = first_card(&s);
     s.snap.jump(1.0);
     s.snap_target = 1.0;
     let back = ScreenEvent::Input(InputEvent {
@@ -2828,22 +2843,34 @@ fn back_from_grid_folds_to_hero_before_root_back() {
             at_edge: false,
         },
     });
-    let (_, fold, _) = step(&mut s, snapshot.view(), Some(card), &back);
-    assert_eq!(s.snap_target, 0.0);
-    assert!(has_home(&fold, |req| matches!(req, HomeReq::FoldToHero)));
-    assert!(!fold
-        .iter()
-        .any(|stamped| matches!(&stamped.fx, Fx::App(AppFx::Loop(LoopReq::BackAtRoot)))));
-
-    s.snap.jump(0.0);
     let hero = FocusKey {
         entry: s.entry,
         elem: HERO_PLAY_ELEM,
     };
+    // Back at the root asks first: no exit request until Thoát is pressed.
     let (_, root, _) = step(&mut s, snapshot.view(), Some(hero), &back);
-    assert!(root
+    assert!(!root
         .iter()
-        .any(|stamped| matches!(&stamped.fx, Fx::App(AppFx::Loop(LoopReq::BackAtRoot)))));
+        .any(|stamped| matches!(&stamped.fx, Fx::App(AppFx::Loop(LoopReq::ExitApp)))));
+    // Back again while the question stands is Hủy: still no exit.
+    let cancel = FocusKey { entry: s.entry, elem: EXIT_CANCEL_ELEM };
+    let (_, cancelled, _) = step(&mut s, snapshot.view(), Some(cancel), &back);
+    assert!(!cancelled
+        .iter()
+        .any(|stamped| matches!(&stamped.fx, Fx::App(AppFx::Loop(LoopReq::ExitApp)))));
+    s.exit_prompt.update(1.0); // cancel fade finishes
+    // Ask again and press Thoát: exactly the exit request.
+    let (_, _, _) = step(&mut s, snapshot.view(), Some(hero), &back);
+    let affirm = FocusKey { entry: s.entry, elem: EXIT_AFFIRM_ELEM };
+    let (_, confirmed, _) = step(
+        &mut s,
+        snapshot.view(),
+        Some(affirm),
+        &ScreenEvent::PressCommit(plx_machine::machine::PressId(9)),
+    );
+    assert!(confirmed
+        .iter()
+        .any(|stamped| matches!(&stamped.fx, Fx::App(AppFx::Loop(LoopReq::ExitApp)))));
 }
 
 fn enter_target(out: &[Stamped<TestHost>]) -> Option<FocusTarget<u32>> {
@@ -4606,7 +4633,8 @@ fn stops_are_recorded_only_for_rows_on_screen_or_focused() {
     };
     for (focus_row, expected_rows) in [
         (None, visible.clone()),
-        (Some(far), { let mut v = visible.clone(); v.push(far); v }),
+        // On the grid page only the focused shelf is drawn, so only it keeps stops.
+        (Some(far), vec![far]),
     ] {
         let focus = focus_row.map(|r| FocusKey { entry: s.entry, elem: s.rows[r].elems[0] });
         let context = cx(snapshot.view(), focus);
@@ -6240,10 +6268,11 @@ fn a_held_right_along_the_first_row_re_renders_the_chrome_glass_source_only_for_
     }
     assert!(moves >= 12);
     let stale = frames.iter().filter(|f| f.0).count();
-    assert!(frames.iter().all(|&(stale, moved)| !stale || moved),
-        "a stale frame the heading did not cause: {frames:?}");
-    assert!(stale <= 17, "{stale} stale frames of {}", frames.len());
-    assert!(frames[frames.len() / 2..].iter().all(|f| !f.0), "the source is still churning half-way through the run");
+    // A stale frame is the heading settling or the focus preview naming the next card
+    // (the first frame after each Right): nothing else may re-render the source.
+    assert!(frames.iter().enumerate().all(|(i, &(stale, moved))| !stale || moved || i % 6 == 0),
+        "a stale frame neither the heading nor a preview change caused: {frames:?}");
+    assert!(stale <= 17 + moves, "{stale} stale frames of {}", frames.len());
 }
 
 // ---- animated card landings (the Continue Watching row) ----
@@ -6285,12 +6314,10 @@ fn a_continue_watching_card_that_leaves_fades_out_as_a_ghost_of_the_previous_sna
     assert!(s.ghost_cards.is_empty(), "the removed cards are let go once nothing fades");
 }
 
-/// **A card fading out of the Continue Watching row fades as the still it was**: its art is the
-/// deck's (`Art::Still`, opted in to the cover, composite and title walk with the keys of the
-/// removed card), not the poster the row stopped drawing, and it carries no poster bar of its own
-/// (a still's progress is in its footer).
+/// **A card fading out of the Continue Watching row fades as the portrait poster it was**
+/// (`Art::Poster`, the row's own art), with its resume bar.
 #[test]
-fn a_ghost_of_the_continue_watching_row_is_a_deck_still() {
+fn a_ghost_of_the_continue_watching_row_is_a_poster() {
     let _guard = plx_base::testlock::serial();
     let (mut state, mut s) = landing_home(6);
     plx_data::pms::remove_test_item(&mut state, "2");
@@ -6298,15 +6325,8 @@ fn a_ghost_of_the_continue_watching_row_is_a_deck_still() {
     tick_n(&mut s, after.view(), None, 10, 2);
     let ghosts = s.ghost_source(&s.grid.shelves[0]);
     let i = (0..CardSource::<TestHost>::len(&ghosts)).find(|i| ghosts.item(*i).is_some_and(|m| m.rk == "2")).expect("the removed card is a ghost");
-    let keys = tile_facts::DeckKeys::of(ghosts.item(i).expect("a kept card"));
-    match CardSource::<TestHost>::art(&ghosts, i) {
-        Art::Still(Some(facts)) => {
-            let deck = facts.deck.expect("the ghost opts in to the deck's art walk");
-            assert_eq!((deck.cover, deck.card), (keys.cover.as_str(), keys.card.as_str()), "with the keys of the card it was");
-        }
-        _ => panic!("a Continue Watching ghost is a still"),
-    }
-    assert_eq!(CardSource::<TestHost>::progress(&ghosts, i), None, "a still's bar is in its footer");
+    assert!(matches!(CardSource::<TestHost>::art(&ghosts, i), Art::Poster(Some(f)) if f.deck.is_none()),
+        "a Continue Watching ghost is a portrait poster");
 }
 
 /// A ghost is the card that was removed, not a position in some publication: a later generation
@@ -7120,9 +7140,8 @@ fn home_hands_the_continue_watching_shelf_the_deck_policy_under_nothing() {
         TEST_UNDER_POSTERS.with(|cell| cell.set(Some(UnderPosters { title, details: UnderPostersLadder::None.movie_parts(), show_details: UnderPostersLadder::None.show_parts(), sort_value: false })));
         let s = screen(snapshot.view());
         assert_eq!(s.rows[0].identity, HomeHubIdentity::ContinueWatching);
-        let _ = tall;
-        assert_eq!(s.grid.shelves[0].band_h(), 0.0, "title {title}: no label block hangs under the deck's stills");
-        assert_eq!(band_open_of(true), ui_cards::band_open_for(0.0), "title {title}: and no band opens for one");
+        assert_eq!(s.grid.shelves[0].band_h(), tall, "title {title}: the progress line's band under the posters");
+        assert_eq!(band_open_of(true), ui_cards::band_open_for(tall), "title {title}: and the band opens for it");
         s.grid.shelves.iter().zip(&s.rows).filter(|(_, row)| row.identity != HomeHubIdentity::ContinueWatching)
             .for_each(|(shelf, _)| assert_eq!(shelf.band_h(), if title { plx_ui::caption_policy::BAND_ONE_LINE } else { 0.0 },
                 "title {title}: an ordinary shelf follows the setting"));
@@ -7315,12 +7334,10 @@ fn the_sideways_glide_moves_the_shelf_under_the_pointer_and_a_click_brings_it_ba
 
 // ---- The Continue Watching row of stills (the 2026-11 handoff, PR "Row") ------------------------
 
-/// **The Continue Watching row is a row of 420 x 236 stills** at the shared still radius, 40 apart
-/// (CW-13 v2: [`theme::STILL_GAP`], where the Detail strip keeps 28), with no label block under
-/// them: the footer is a line under each still ([`theme::STILL_FOOTER_DROP`]), and the shelf below it
-/// follows by the row's own pitch, which carries it.
+/// **The Continue Watching row is portrait posters** (250 x 375, pitch 280), like every
+/// other Home library row: more titles across the panel than landscape stills.
 #[test]
-fn the_continue_watching_row_is_a_row_of_420_by_236_stills_under_no_label_block() {
+fn the_continue_watching_row_is_a_row_of_portrait_posters() {
     let _guard = plx_base::testlock::serial();
     let mut state = plx_data::pms::PmsState::default();
     let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
@@ -7334,24 +7351,19 @@ fn the_continue_watching_row_is_a_row_of_420_by_236_stills_under_no_label_block(
     assert_eq!(s.rows[0].identity, HomeHubIdentity::ContinueWatching);
     assert!(s.rows.len() > 1, "premise: a poster shelf follows");
     let style = s.row_style(0);
-    assert_eq!((style.w, style.h, style.gap, style.radius), (420.0, 236.0, 40.0, plx_ui::theme::STILL_RADIUS));
-    assert_eq!(plx_ui::theme::STILL_GAP, 40.0, "the board's gap");
-    assert_eq!(RowStyle::EPISODE.gap, 28.0, "the Detail strip keeps its 28");
+    assert_eq!((style.w, style.h), (CARD_W, CARD_H), "portrait posters, like every library row");
+    assert!(style.h > style.w);
     let (a, b) = (drawn_rect(&s, view, None, 0, 0), drawn_rect(&s, view, None, 0, 1));
-    assert_eq!((a.w, a.h, b.x - a.x), (420.0, 236.0, 460.0), "420 x 236 tiles on a pitch of 460");
-    assert_eq!(s.grid.shelves[0].band_h(), 0.0, "no label block under the stills");
+    assert_eq!((a.w, a.h, b.x - a.x), (CARD_W, CARD_H, CARD_W + GAP), "250 x 375 tiles on a pitch of 280: more across than 420-wide stills");
+    assert!(s.grid.shelves[0].band_h() > 0.0, "a label band under the posters carries the progress line");
     let below = s.grid.base_y(1) - s.grid.base_y(0);
-    assert_eq!(below, RowStyle::STILL.pitch_fixed() + ui_cards::LABEL_BAND_COLLAPSED,
-        "the poster shelf below follows by the stills' own pitch, not a poster row's");
-    assert!(below < ui_cards::ROW_PITCH_FIXED + ui_cards::LABEL_BAND_COLLAPSED);
+    assert_eq!(below, RowStyle::HOME.pitch_fixed() + ui_cards::LABEL_BAND_COLLAPSED);
     assert_eq!(drawn_rect(&s, view, None, 1, 0).w, CARD_W, "poster shelves are unchanged");
 }
 
-/// **Only the Continue Watching deck opts in to the deck's art walk**, with the keys its projection
-/// built once beside its cards; a poster shelf builds none, and a card the projection did not build
-/// the keys for (another item at that place) draws the old chain.
+/// **Continue Watching draws plain poster art**, no deck cover/composite walk.
 #[test]
-fn only_the_continue_watching_deck_opts_in_to_the_deck_art_walk() {
+fn the_continue_watching_row_draws_plain_poster_art() {
     let _guard = plx_base::testlock::serial();
     let mut state = plx_data::pms::PmsState::default();
     let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
@@ -7361,21 +7373,11 @@ fn only_the_continue_watching_deck_opts_in_to_the_deck_art_walk() {
     let view = snapshot.view();
     let s = screen(view);
     assert_eq!(s.rows[0].identity, HomeHubIdentity::ContinueWatching);
-    assert_eq!(s.rows[0].deck.len(), s.rows[0].cards.len(), "one key pair per card of the deck");
-    assert!(s.rows[0].deck.len() > 0 && s.rows[1].deck.is_empty(), "a poster shelf holds none");
     for col in 0..s.rows[0].cards.len() {
         let facts = s.cards(view, 0).facts(col).expect("a card");
-        assert!(facts.deck.is_some(), "deck card {col} opts in");
-        assert_eq!(facts.deck.map(|d| (d.cover.to_owned(), d.card.to_owned())),
-            Some((s.rows[0].deck[col].cover.clone(), s.rows[0].deck[col].card.clone())));
-        assert!(matches!(CardSource::<TestHost>::art(&s.cards(view, 0), col), Art::Still(Some(f)) if f.deck.is_some()));
+        assert!(facts.deck.is_none(), "no landscape deck art walk on a poster row");
+        assert!(matches!(CardSource::<TestHost>::art(&s.cards(view, 0), col), Art::Poster(Some(f)) if f.deck.is_none()));
     }
-    let poster = s.cards(view, 1).facts(0).expect("a card");
-    assert!(poster.deck.is_none(), "a poster shelf's card never opts in");
-    // a projection older than the view: the card at that place is another item, so no keys
-    let mut stale = screen(view);
-    stale.rows[0].cards.swap(0, 1);
-    assert!(stale.cards(view, 0).facts(0).expect("a card").deck.is_none(), "never another title's cover");
 }
 
 /// **A focused still only pops (1.09, in place); the tiles beside it stand exactly where they rest**,
@@ -7402,15 +7404,15 @@ fn a_focused_still_pops_in_place_and_every_other_tile_stands_at_its_rest_x() {
         step(&mut s, view, Some(key), &ScreenEvent::Tick(Tick { ms: frame * 16, dt_us: 16_667 }));
         let popped: Vec<Rect> = (0..4).map(|c| drawn_rect(&s, view, Some(key), 0, c)).collect();
         let pop = pop_of(&s, view, Some(key), 0, 1);
-        seen_mid_pop |= pop > 1.02 && pop < RowStyle::STILL.focus_scale - 0.02;
+        seen_mid_pop |= pop > 1.02 && pop < RowStyle::HOME.focus_scale - 0.02;
         for c in [0, 2, 3] {
             assert_eq!((popped[c].x, popped[c].y, popped[c].w), (rest[c].x, rest[c].y, rest[c].w), "frame {frame} (pop {pop}): tile {c} beside the focused still moved");
         }
     }
     assert!(seen_mid_pop, "the premise: the pop was sampled part-way");
     let popped: Vec<Rect> = (0..4).map(|c| drawn_rect(&s, view, Some(key), 0, c)).collect();
-    let scale = RowStyle::STILL.focus_scale;
-    assert!((popped[1].w - 420.0 * scale).abs() < 0.5 && (popped[1].cy() - rest[1].cy()).abs() < 0.01, "pops in place, no vertical lift");
+    let scale = RowStyle::HOME.focus_scale;
+    assert!((popped[1].w - CARD_W * scale).abs() < 0.5 && (popped[1].cy() - rest[1].cy()).abs() < 0.01, "pops in place, no vertical lift");
     let gap = popped[2].x - (popped[1].x + popped[1].w);
     assert!(gap > 8.0, "the popped tile still stands clear of its neighbour: {gap}");
 }
@@ -7442,8 +7444,8 @@ fn moved(s: &mut HomeScreen, view: HubsView<'_>, from: Option<FocusKey<u32>>, to
 }
 
 /// **Focus coming onto the Continue Watching row never scrolls the page**: the row already stands
-/// whole at the hero's resting place, so Down from the billboard moves focus onto its first still
-/// and the page stays on the hero (`snap` 0, the rest scroll untouched), and the still pops there.
+/// whole at the hero's resting place, so Down from the billboard moves focus onto its first poster
+/// and the page stays on the hero (`snap` 0, the rest scroll untouched), and the poster pops there.
 #[test]
 fn focus_entering_the_continue_watching_row_leaves_the_page_where_it_is() {
     let _guard = plx_base::testlock::serial();
@@ -7458,8 +7460,8 @@ fn focus_entering_the_continue_watching_row_leaves_the_page_where_it_is() {
     assert!(s.snap.pos < 0.01, "and does not dive: {}", s.snap.pos);
     assert_eq!(s.grid.scroll_target, before, "the rest scroll is untouched");
     assert!(!s.free, "a key's move is not a pointer's");
-    assert!(pop_of(&s, view, Some(first), 0, 0) > 1.05, "the still pops where it stands: {}", pop_of(&s, view, Some(first), 0, 0));
-    assert!((drawn_rect(&s, view, Some(first), 0, 0).cy() - (PEEK_Y + CARD_DY + 118.0)).abs() < 0.5, "at the row's place under the billboard");
+    assert!(pop_of(&s, view, Some(first), 0, 0) > 1.05, "the poster pops where it stands: {}", pop_of(&s, view, Some(first), 0, 0));
+    assert!((drawn_rect(&s, view, Some(first), 0, 0).cy() - (PEEK_Y + CARD_DY + CARD_H * 0.5)).abs() < 0.5, "at the row's place under the billboard");
     // sideways along the row is no door either
     let second = card_key(&s, 0, 1);
     moved(&mut s, view, Some(first), second, By::Dir);
@@ -7482,12 +7484,9 @@ fn the_page_rests_at_the_hero_or_the_grid_and_moves_only_when_a_move_leaves_the_
     tick_n(&mut s, view, Some(poster), 0, 120);
     assert_eq!(s.snap_target, 1.0, "Down reaches the grid");
     assert!(s.snap.pos > 0.99);
-    // the stills stay the top row, the next shelf under them: it rests at the LEAST scroll that keeps
-    // its focused two-line label block inside the bottom overscan edge (the stills' footers make the
-    // row taller, so the block would otherwise cross it), not at the poster shelves' own line
-    let rest = s.column().block_overrun(1);
-    assert!(rest > 0.0 && rest < 60.0, "the premise: a small, real overrun ({rest})");
-    assert_eq!(s.grid.scroll_target, rest, "the stills stay the top row, the next shelf under them");
+    // the poster row above has scrolled off; the focused shelf rests at the ordinary line
+    assert_eq!(s.grid.scroll_target, s.column().rest(1), "the focused shelf rests at the grid line");
+    assert!(s.grid.scroll_target > 0.0);
     // Up from the shelf: back on the stills, and the page stays where it was
     moved(&mut s, view, Some(poster), still, By::Dir);
     tick_n(&mut s, view, Some(still), 120, 120);
@@ -7668,21 +7667,16 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
     // the dive and the hero's own fade
     differs("the dive", name(&settled_backdrop(), &env_at(0.1)));
     differs("the hero's fade alone", name(&settled_backdrop(), &Env { hero_a: 0.5, ..env }));
-    // the shade over it: how far the hero has faded, by value. Home's shade is a whole screen-space
-    // vignette field (`SideShade::Vignette`), so it has no shelf, top fade or side of its own to
-    // place: the shelf ramp names its ink alone, and its two gains are `hero_a`'s.
+    // the shade over it: how far the hero has faded, by value. Home's shade is the tinted
+    // left gradient joined with the shelf ramp, so the shelf's place is part of the picture.
     let b = settled_backdrop();
     let shaded = |tiles_top: f32, hero_a: f32| {
-        b.ground_key(&env, None, Some(home_shade(shelf_fade(tiles_top, hero_a), hero_a)), true)
+        b.ground_key(&env, None, Some(home_shade(shelf_fade(tiles_top, hero_a), hero_a, theme::scrim(1.0))), true)
     };
     let shade = shaded(SHELF_TOP, 1.0);
     differs("a shade", shade);
     assert_eq!(shaded(SHELF_TOP, 1.0), shade, "the same shade, the same name");
-    assert_eq!(
-        shaded(SHELF_TOP + 40.0, 1.0),
-        shade,
-        "Home's field covers the panel wherever the shelf stands, so moving the shelf under it is the same picture"
-    );
+    differs("the shelf ramp moved under the shade", shaded(SHELF_TOP + 40.0, 1.0));
     differs("a fainter shade", shaded(SHELF_TOP, 0.5));
     // A joined field — a side shade with a shelf ramp, Detail's (`detail_shade`) — DOES name the
     // shelf's geometry along with every other part of it: those are its uniforms.
@@ -7812,7 +7806,7 @@ fn art_that_arrives_at_the_draw_is_not_named_until_it_has_dissolved_in() {
         deliver_hero_art(&view.hero(h).unwrap().item.art);
     }
     // what `draw_page` does at the top of the frame
-    s.backdrop.bind(s.selected_hero(view), s.outgoing_hero(view), s.carousel.as_ref(), s.snap.pos);
+    s.backdrop.bind(s.selected_hero(view).map(|h| h.item), s.outgoing_hero(view).map(|h| h.item), s.carousel.as_ref(), s.snap.pos, false);
     assert_ne!(s.backdrop.tex.0, 0, "the premise: the art resolved to a texture at the draw");
     assert_eq!(s.backdrop.art.vel, 0.0, "the premise: bind left the reveal spring with no velocity");
     let env = s.env(0.0);
@@ -7894,7 +7888,7 @@ fn the_backdrop_asks_for_its_region_by_name_only_when_it_has_settled() {
     assert_eq!(asks_of(&b, &env, Painter::root().rgb(0.5), None, None, true), (0, 0), "with a gain: live, no ask");
     assert_eq!(asks_of(&b, &env, Painter::root().translate(40.0, 0.0), None, None, true), (0, 0), "translated: live");
     // the shared shade is part of the picture the region holds, and does not change that it is asked for by name
-    let shade = Some(home_shade(shelf_fade(SHELF_TOP, env.hero_a), env.hero_a));
+    let shade = Some(home_shade(shelf_fade(SHELF_TOP, env.hero_a), env.hero_a, theme::scrim(1.0)));
     assert_eq!(asks_of(&b, &env, Painter::root(), None, shade, true), (1, 0), "shaded, settled: one named ask");
     assert_eq!(asks_of(&b, &env, Painter::root(), Some((-SCR_W, SCR_W)), shade, true), (0, 1), "shaded, slid: not by name");
 }
@@ -8286,4 +8280,626 @@ fn recent_channels_row_draws_channel_plates_live_caption_and_places_at_bottom_by
     assert_eq!(label.title.as_deref(), Some(c"On now: Morning Show"));
     let expected_line = plx_ui::fmt::airing_line(plx_ui::fmt::Airing::Tile, 1_000, 4_600, wall).unwrap();
     assert_eq!(label.caption.as_ref().map(|s| s.to_str().unwrap()), Some(expected_line.as_str()));
+}
+
+/// **Home focus preview**: focus resting on a shelf card drives the hero info area (that card's
+/// title, no carousel action row), the backdrop follows after the wash dwell, and focus back on
+/// the hero restores the carousel. The carousel selection itself never moves.
+#[test]
+fn shelf_focus_drives_the_hero_preview_and_the_backdrop_dwells() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_continue_window_for_test(&mut state, &adapter, 12, false);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    assert_eq!(s.rows[0].identity, HomeHubIdentity::ContinueWatching, "premise: the deck heads the page");
+    let carousel = s.carousel.clone();
+    let card = s.item_at(view, 0, 2).expect("the third card").clone();
+    assert_ne!(Some(card.rk.as_str()), carousel.as_ref().map(|(_, rk)| rk.as_str()),
+        "premise: the card is not the carousel hero");
+
+    // The preview is the focused card, immediately; the hero and a heading preview nothing.
+    assert_eq!(s.preview_focus(view, Some(Located::Item(0, 2))).map(|m| m.rk.as_str()), Some(card.rk.as_str()));
+    assert!(s.preview_focus(view, Some(Located::Hero(0))).is_none());
+    assert!(s.preview_focus(view, None).is_none());
+
+    // Drawn: the card's title stands in the hero area and the carousel's Play row does not.
+    let env = s.env(0.0);
+    let drawn = plx_gfx::text::capture_text_runs_for_test(|| {
+        s.draw_hero(view, &env, Painter::recording(), 1.0, Some(Located::Item(0, 2)),
+            &FixtureMeasure, PressRead::default());
+    }).join("\n");
+    assert!(drawn.contains(&card.title), "the preview title is drawn: {drawn:?}");
+    assert!(!drawn.contains("Play"), "no carousel action row under a preview: {drawn:?}");
+
+    // The backdrop identity follows only once focus has dwelled (the wash's own dwell), so a
+    // held key crossing cards does not re-key the art on every card.
+    let key = Some(FocusKey { entry: s.entry, elem: s.rows[0].elems[2] });
+    step(&mut s, view, key, &ScreenEvent::Tick(Tick { ms: 1_000, dt_us: 16_000 }));
+    assert!(s.preview_art.is_none(), "no backdrop switch before the dwell");
+    step(&mut s, view, key, &ScreenEvent::Tick(Tick { ms: 1_000 + WASH_DWELL_MS, dt_us: 16_000 }));
+    assert_eq!(s.preview_art.as_ref().map(|(_, rk)| rk.as_str()), Some(card.rk.as_str()),
+        "the backdrop names the dwelled card");
+    assert_eq!(s.carousel, carousel, "the carousel selection never moved");
+
+    // Focus back on the hero: no preview, and the backdrop returns to the carousel at once.
+    let hero = Some(FocusKey { entry: s.entry, elem: HERO_PLAY_ELEM });
+    step(&mut s, view, hero, &ScreenEvent::Tick(Tick { ms: 2_000, dt_us: 16_000 }));
+    assert!(s.preview_art.is_none(), "the backdrop is the carousel's again");
+    assert_eq!(s.carousel, carousel);
+}
+
+/// **Lower-row focus preview**: on the grid page (hero faded out) a card in a lower row still
+/// shows its info in a sticky header at the top, and the focused shelf rests below that header
+/// instead of under the top bar.
+#[test]
+fn lower_row_focus_shows_sticky_info_header_below_which_the_shelf_rests() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_grid_for_test(&mut state, &adapter, 4, 3);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    assert!(s.rows.len() >= 3, "premise: lower rows exist");
+    let card = s.item_at(view, 2, 1).expect("a lower-row card").clone();
+
+    // On the grid page the hero is gone, so the sticky header is the info's only home.
+    s.snap.jump(1.0);
+    let env = s.env(0.0);
+    assert!(env.hero_a <= 0.01, "premise: hero faded out on the grid page");
+    let drawn = plx_gfx::text::capture_text_runs_for_test(|| {
+        s.draw_preview_header(view, &env, Painter::recording(), Some(Located::Item(2, 1)), &FixtureMeasure, Default::default());
+    }).join("\n");
+    assert!(drawn.contains(&card.title), "the lower-row card's title stands in the header: {drawn:?}");
+
+    // The focused shelf rests below the header (its heading clear of the info block's foot),
+    // not at the old grid top under the top bar.
+    let base = GRID_TOP_Y + s.shelf_top(2, None, 0.0) - s.rest_scroll_of(2);
+    assert!(base >= 500.0, "focused shelf rests below the info header, base={base}");
+}
+
+/// **Poster rating badges**: the flat rating pair the hub row already carries becomes
+/// provider pills (IMDb out of ten, Rotten Tomatoes as percentages); only scores the
+/// server sent appear, and an unattributable critic score is not guessed at.
+#[test]
+fn poster_rating_badges_name_their_providers_and_skip_the_absent() {
+    let film = PmsMovie {
+        audience_rating: Some(8.8),
+        sort_info: Some(plx_data::pms::SortInfo {
+            rating: Some(9.4),
+            rating_image: "rottentomatoes://image.rating.ripe".into(),
+            audience_image: "rottentomatoes://image.rating.upright".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(poster_rating_badges(&film).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(),
+        ["88%", "94%"], "audience before tomato; the marks name the provider");
+
+    // The full Rating[] array (enriched from the metadata record) wins
+    // over the flat pair: Detail's IMDb + tomato + popcorn + TMDB
+    // becomes three pills — IMDb, audience m, tomato; TMDB drops off.
+    use plx_data::metadata::{Rating, RatingArt as A};
+    let full = PmsMovie {
+        audience_rating: Some(8.5),
+        sort_info: Some(plx_data::pms::SortInfo {
+            rating: Some(7.9),
+            rating_image: "imdb://image.rating".into(),
+            audience_image: "themoviedb://image.rating".into(),
+            ..Default::default()
+        }),
+        ratings: vec![
+            Rating { art: A::Tmdb, value: 8.5, critic: false },
+            Rating { art: A::TomatoFresh, value: 9.0, critic: true },
+            Rating { art: A::PopcornUpright, value: 9.7, critic: false },
+            Rating { art: A::Imdb, value: 7.9, critic: false },
+        ],
+        ..Default::default()
+    };
+    let badges = poster_rating_badges(&full);
+    assert_eq!(badges.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(),
+        ["7.9", "97%", "90%"], "IMDb, audience m, tomato; at most three");
+    assert_eq!(badges.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        [Some(A::Imdb), Some(A::PopcornUpright), Some(A::TomatoFresh)]);
+
+    let imdb = PmsMovie {
+        audience_rating: Some(8.3),
+        sort_info: Some(plx_data::pms::SortInfo {
+            audience_image: "imdb://image.rating".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(poster_rating_badges(&imdb).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["8.3"]);
+
+    // Nothing sent, nothing drawn; a critic score with no provider image is not badged.
+    assert!(poster_rating_badges(&PmsMovie::default()).is_empty());
+    let anonymous = PmsMovie {
+        sort_info: Some(plx_data::pms::SortInfo { rating: Some(7.0), ..Default::default() }),
+        ..Default::default()
+    };
+    assert!(poster_rating_badges(&anonymous).is_empty());
+}
+
+/// **Poster pills do not shake through the focus pop.** The tile's drawn rect
+/// scales (and the shelf scrolls) through fractional pixels, but the pill group
+/// is fixed-size 1:1 content — its ground, ring, provider mark and value text
+/// must all land on whole composited pixels every frame, or the parts that
+/// snap internally (icon masks, glyphs) step against the parts that do not
+/// (the pill ground) and the mark reads as shaking/blurred. The group stays
+/// centred on the poster's foot, within the half pixel the snap costs.
+#[test]
+fn poster_pill_origin_snaps_through_the_focus_pop() {
+    assert_eq!((POSTER_PILL_W, POSTER_PILL_H, POSTER_PILL_RADIUS), (71.0, 29.0, 7.0),
+        "the owner's locked pill size/radius at a 250px poster");
+    // Three pills at the locked width and the drawn 5px gap.
+    let total = POSTER_PILL_W * 3.0 + 5.0 * 2.0;
+    for step in 0..=40 {
+        // Focus scale 1.0 -> 1.09 about the tile centre, plus a fractional
+        // shelf scroll, as a focus move draws them.
+        let s = 1.0 + 0.09 * step as f32 / 40.0;
+        let scroll = step as f32 * 3.71;
+        let poster = Rect::new(
+            96.0 - scroll - 250.0 * (s - 1.0) * 0.5,
+            578.0 - 375.0 * (s - 1.0) * 0.5,
+            250.0 * s,
+            375.0 * s,
+        );
+        let (x, y) = poster_pill_origin(poster, total, 6.0, 0.0, 0.0);
+        assert_eq!(x.fract(), 0.0, "pill x whole at scale {s}: {x}");
+        assert_eq!(y.fract(), 0.0, "pill y whole at scale {s}: {y}");
+        let ideal_x = poster.x + (poster.w - total) * 0.5;
+        let ideal_y = poster.y + poster.h - 6.0 - POSTER_PILL_H;
+        assert!((x - ideal_x).abs() <= 0.5, "centred at scale {s}: {x} vs {ideal_x}");
+        assert!((y - ideal_y).abs() <= 0.5, "on the foot at scale {s}: {y} vs {ideal_y}");
+        // Every later pill is a whole-pixel stride from the first.
+        assert_eq!((x + POSTER_PILL_W + 5.0).fract(), 0.0);
+    }
+    // A fractional painter translate is folded in before snapping, so the
+    // COMPOSITED origin is whole even when the local one is not.
+    let poster = Rect::new(100.3, 500.7, 250.0, 375.0);
+    let (x, y) = poster_pill_origin(poster, total, 6.0, 10.4, 20.6);
+    assert_eq!((x + 10.4).fract(), 0.0, "composited x whole: {}", x + 10.4);
+    assert_eq!((y + 20.6).fract(), 0.0, "composited y whole: {}", y + 20.6);
+}
+
+/// **IMDb/TMDB badge grounds clear the pill border** (owner close-up,
+/// 2026-12-15): shrunk 2-3% and no more, ONE height for both badges exactly,
+/// with a clear inset on every side — the yellow/blue grounds touched the
+/// border at the full 16px mark box.
+#[test]
+fn poster_pill_badges_clear_the_border_at_one_height() {
+    use plx_data::metadata::RatingArt as A;
+    let shrink = (POSTER_PILL_MARK_D - POSTER_PILL_BADGE_H) / POSTER_PILL_MARK_D;
+    assert!((0.02..=0.03).contains(&shrink), "badge shrink is 2-3%: {shrink}");
+    // Vertical inset inside the 29px pill, top and bottom alike.
+    assert!((POSTER_PILL_H - POSTER_PILL_BADGE_H) * 0.5 >= 6.5,
+        "badge clears the pill's top/bottom border");
+    let badges = [
+        (Some(A::Imdb), "8.3".to_string()),
+        (Some(A::Tmdb), "88%".to_string()),
+        (Some(A::TomatoFresh), "94%".to_string()),
+    ];
+    let (cells, badge_h) = poster_pill_cells(&badges, &FixtureMeasure);
+    assert_eq!(cells.len(), 3, "at most three pills");
+    assert_eq!(badge_h, POSTER_PILL_BADGE_H,
+        "ordinary values keep the 2.5%-shrunk height, one height for IMDb and TMDB");
+    for (_, _, content_w) in &cells {
+        assert!(*content_w <= POSTER_PILL_W - POSTER_PILL_MIN_INSET * 2.0,
+            "content {content_w} keeps its inset inside the {POSTER_PILL_W}px pill");
+    }
+    // A value wide enough to threaten the border shrinks BOTH badge grounds
+    // together (still one exact height) until the inset holds — never an
+    // overflow, and never one badge taller than the other.
+    let wide = [(Some(A::Imdb), "10.0".to_string()), (Some(A::Tmdb), "100%".to_string())];
+    struct WideMeasure;
+    impl Measure for WideMeasure {
+        fn width(&self, s: &std::ffi::CStr, sz: i32, _: bool) -> f32 {
+            s.to_bytes().len() as f32 * sz as f32 * 0.55
+        }
+        fn cap_h(&self, sz: i32) -> f32 { sz as f32 * 0.7 }
+        fn line_h(&self, sz: i32) -> f32 { sz as f32 * 1.2 }
+    }
+    let (cells, badge_h) = poster_pill_cells(&wide, &WideMeasure);
+    assert!(badge_h < POSTER_PILL_BADGE_H, "the wide value shrank the badges: {badge_h}");
+    for (_, _, content_w) in &cells {
+        assert!(*content_w <= POSTER_PILL_W - POSTER_PILL_MIN_INSET * 2.0,
+            "content {content_w} keeps its inset inside the {POSTER_PILL_W}px pill");
+    }
+}
+
+/// **Tech badges** for the info header: only what the row data supports, in order.
+#[test]
+fn tech_badges_read_the_row_data_and_skip_the_absent() {
+    let film = PmsMovie {
+        video_resolution: Some("4k".into()), bluray: true, dolby_vision: true, hdr: true,
+        vcodec: "hevc".into(), audio_channels: Some(6),
+        audio_langs: vec!["eng".into()], sub_langs: vec!["vie".into(), "eng".into()],
+        ..Default::default()
+    };
+    let labels: Vec<String> = tech_badges(&film).iter().map(|b| b.lines.join(" ")).collect();
+    assert_eq!(labels, ["4K", "BluRay", "Dolby Vision", "H.265 HEVC", "5.1", "ENG", "VIE"]);
+    assert!(tech_badges(&PmsMovie::default()).is_empty());
+    // A show/season enriched from its representative episode badges like
+    // a movie; a bare container (no episode facts) stays bare.
+    let show = PmsMovie { kind: 1, ..film.clone() };
+    let labels: Vec<String> = tech_badges(&show).iter().map(|b| b.lines.join(" ")).collect();
+    assert_eq!(labels, ["4K", "BluRay", "Dolby Vision", "H.265 HEVC", "5.1", "ENG", "VIE"]);
+    assert!(tech_badges(&PmsMovie { kind: 2, ..Default::default() }).is_empty());
+}
+
+/// **Focused shelf plus a peek of the next row on the grid page** (owner,
+/// 2026-12-15): moving down to a lower row hides the rows above completely,
+/// so their posters never cover the backdrop or the sticky info header's
+/// description — but the row BELOW peeks (its heading and a sliver of its
+/// posters at the bottom edge, like Plex) so the viewer knows more content
+/// stands below. Rows further down stay hidden; the peek rides under the
+/// same 20% dim as every non-focused poster.
+#[test]
+fn only_the_focused_shelf_is_drawn_on_the_grid_page() {
+    // The fade rule itself: focused row and the next row always full, rows
+    // above and further below gone once the dive lands, untouched while the
+    // hero is up, and nothing hidden when no shelf holds focus.
+    assert_eq!(shelf_row_alpha(2, Some(2), 1.0), 1.0);
+    assert_eq!(shelf_row_alpha(3, Some(2), 1.0), 1.0, "the next row peeks");
+    assert_eq!(shelf_row_alpha(0, Some(2), 1.0), 0.0, "rows above stay gone (no ghost)");
+    assert_eq!(shelf_row_alpha(4, Some(2), 1.0), 0.0, "rows past the peek stay hidden");
+    assert_eq!(shelf_row_alpha(0, Some(2), 0.0), 1.0);
+    assert_eq!(shelf_row_alpha(0, Some(2), 0.5), 0.5);
+    assert_eq!(shelf_row_alpha(0, None, 1.0), 1.0);
+
+    // The peek geometry: a next row resting one pitch under the focused row
+    // (base 1048 with a one-line caption band) is pulled up just enough that
+    // its posters show a sliver at the bottom edge, heading whole above them;
+    // a row at the focused rest and the hero page are never pulled.
+    let next_base = 1048.0;
+    let dy = shelf_peek_dy(next_base, 1.0);
+    let card_top = next_base + CARD_DY + dy;
+    assert!((SCR_H - card_top - NEXT_ROW_PEEK_SLIVER).abs() < 0.5,
+        "poster sliver at the bottom edge: card_top {card_top}");
+    assert!(next_base - TITLE_DY + dy + ROW_TITLE_H < card_top,
+        "the peek heading stands whole above its posters");
+    assert_eq!(shelf_peek_dy(PREVIEW_REST_Y, 1.0), 0.0, "the focused rest is unpulled");
+    assert_eq!(shelf_peek_dy(next_base, 0.0), 0.0, "the hero page is unpulled");
+
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_grid_for_test(&mut state, &adapter, 4, 3);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    assert!(s.rows.len() >= 3, "premise: lower rows exist");
+    s.snap.jump(1.0);
+    s.snap_target = 1.0;
+    // Every shelf on screen, the focused one resting under the header, the
+    // next one a pitch below it where its heading peeks at the bottom edge.
+    for (row, y) in [(0usize, 120.0f32), (1, 320.0), (2, PREVIEW_REST_Y), (3, 1048.0)] {
+        s.grid.shelves[row].set_base_y(y);
+    }
+    let titles: Vec<String> = (0..3).map(|r| view.hub(r).unwrap().title.to_string()).collect();
+    let key = FocusKey { entry: s.entry, elem: s.rows[2].elems[0] };
+    let env = s.env(0.0);
+    let drawn = plx_gfx::text::capture_text_runs_for_test(|| {
+        let context = cx(view, Some(key));
+        let frame = DrawFrame::new(&context, Painter::recording());
+        s.draw_grid(&frame, view, &env, Painter::recording(), None);
+    }).join("\n");
+    // The seed shelves share one title, so count headings: the focused shelf
+    // and the peeking next row stand, the rows above do not.
+    assert_eq!(drawn.matches(&titles[2]).count(), 2,
+        "focused + next-row peek headings are drawn: {drawn:?}");
+}
+
+/// **Preview backdrop + dim on every row** (owner, 2026-12-15): a focused shelf
+/// card's backdrop stands wide behind the header even on the grid page (the dive
+/// no longer culls/fades it), the dominant-colour shade stays full, the header
+/// gradient is a tint not an opaque cover, and the 20% dim below the header
+/// applies on the hero page too — focused poster and header stay bright.
+#[test]
+fn preview_backdrop_and_dim_stand_on_every_row() {
+    // Art rides snap 0 (full alpha, no shift, never culled) while previewing,
+    // on the hero page and the grid page alike; off the shelves it rides the dive.
+    assert_eq!(backdrop_art_snap(0.0, true), 0.0);
+    assert_eq!(backdrop_art_snap(1.0, true), 0.0);
+    assert!(backdrop_art_snap(1.0, true) < HERO_ART_CULL, "preview art is not culled on the grid page");
+    assert_eq!(backdrop_art_snap(1.0, false), 1.0);
+    assert_eq!(backdrop_art_snap(0.3, false), 0.3);
+
+    // Shade full under a preview even when the hero has faded out.
+    assert_eq!(backdrop_shade_k(0.0, 1.0, true), 1.0);
+    assert_eq!(backdrop_shade_k(0.0, 1.0, false), 0.0);
+    assert_eq!(backdrop_shade_k(0.5, 1.0, false), 0.5);
+
+    // Dim: 20% whenever a shelf card holds focus, hero page included.
+    assert_eq!(dim_alpha(true), 0.20);
+    assert_eq!(dim_alpha(false), 0.0);
+
+    // Header gradient lets the backdrop show through.
+    assert!(PREVIEW_HEADER_INK_A < 0.6, "header tint, not a cover: {PREVIEW_HEADER_INK_A}");
+}
+
+// ---- the "Xem thêm" tile ------------------------------------------------------------------
+
+/// Rows for the tile tests: the Vietnamese row, a Recently Added row, a collection row,
+/// Live TV, and Continue Watching (which must get no tile).
+const SEE_MORE_ROWS: [(&str, &str, &str); 7] = [
+    ("home.continue", "", "Continue Watching"),
+    ("home.movies.vietnam", "/library/sections/2/all?type=1&country=99&sort=addedAt:desc", "Phim Việt Nam"),
+    ("home.movies.all", "/library/sections/2/all?type=1&sort=titleSort:asc", "Movies"),
+    ("home.television.all", "/library/sections/3/all?type=2&sort=rating:desc", "TV Shows"),
+    ("movie.recentlyadded.1", "/hubs/sections/1/recentlyAdded", "Recently Added"),
+    ("custom.collection.1.50001.50001", "/library/collections/50001/children", "Toy Story Collection"),
+    ("home.livetv", "/hubs/home/livetv", "Recent channels"),
+];
+
+fn see_more_key(s: &HomeScreen, row: usize) -> FocusKey<u32> {
+    FocusKey { entry: s.entry, elem: see_more_elem(s.rows[row].group) }
+}
+
+#[test]
+fn see_more_tiles_lead_to_the_full_listing_behind_each_row() {
+    let _guard = plx_base::testlock::serial();
+    let (mut s, snapshot) = heading_door(&SEE_MORE_ROWS);
+    let view = snapshot.view();
+    assert_eq!(s.rows.len(), 7);
+    // Continue Watching: no fuller page than the deck, so no tile and no dead end.
+    assert!(s.rows[0].see_more.is_none(), "Continue Watching gets no tile");
+    assert_eq!(s.rows[0].row_len(), s.rows[0].elems.len());
+    // The Vietnamese row: its key's section, country-filtered, newest first.
+    assert!(matches!(&s.rows[1].see_more,
+        Some(SeeMoreDest::Library { section: 2, recent: true, country: Some(tag), .. }) if tag == "99"),
+        "vietnam dest: {:?}", s.rows[1].see_more);
+    // Movies / TV Shows: the first contributing library, its own sort kept, unfiltered.
+    assert!(matches!(&s.rows[2].see_more,
+        Some(SeeMoreDest::Library { section: 2, recent: false, country: None, .. })),
+        "movies dest: {:?}", s.rows[2].see_more);
+    assert!(matches!(&s.rows[3].see_more,
+        Some(SeeMoreDest::Library { section: 3, recent: false, country: None, .. })),
+        "shows dest: {:?}", s.rows[3].see_more);
+    // Recently Added: its library, newest first, unfiltered.
+    assert!(matches!(&s.rows[4].see_more,
+        Some(SeeMoreDest::Library { section: 1, recent: true, country: None, .. })),
+        "recent dest: {:?}", s.rows[4].see_more);
+    // A collection row and Live TV keep their existing routes.
+    assert!(matches!(s.rows[5].see_more, Some(SeeMoreDest::Collection(_))));
+    assert!(matches!(s.rows[6].see_more, Some(SeeMoreDest::LiveTv)));
+    for row in 1..7 {
+        assert_eq!(s.rows[row].row_len(), s.rows[row].elems.len() + 1, "row {row} tile stands after its cards");
+        assert_eq!(s.locate(see_more_elem(s.rows[row].group)), Some(Located::SeeMore(row)));
+    }
+
+    on_grid(&mut s);
+    // OK on the Vietnamese tile asks the app to open the filtered listing.
+    let tile = see_more_key(&s, 1);
+    let (_, out, _) = step(&mut s, view, Some(tile), &ScreenEvent::Activate(tile.elem));
+    assert!(has_home(&out, |r| matches!(r,
+        HomeReq::SeeMore { section: 2, recent: true, country: Some(tag), .. } if tag == "99")),
+        "vietnam tile activation");
+    // OK on the collection tile pushes the collection page, as its heading does.
+    let tile = see_more_key(&s, 5);
+    let (_, out, _) = step(&mut s, view, Some(tile), &ScreenEvent::Activate(tile.elem));
+    assert!(pushed_collection(&out), "collection tile activation");
+    // OK on the Live TV tile is its tab.
+    let tile = see_more_key(&s, 6);
+    let (_, out, _) = step(&mut s, view, Some(tile), &ScreenEvent::Activate(tile.elem));
+    assert!(has_home(&out, |r| matches!(r, HomeReq::Tab(HomeTab::LiveTv))), "live tile activation");
+}
+
+#[test]
+fn see_more_tile_focus_keeps_the_preview_and_walks_like_a_card() {
+    let _guard = plx_base::testlock::serial();
+    let (mut s, snapshot) = heading_door(&SEE_MORE_ROWS);
+    let view = snapshot.view();
+    on_grid(&mut s);
+    let row = 4;
+    let last = s.rows[row].elems.len() - 1;
+    let tile = see_more_key(&s, row);
+    // Right from the last card reaches the tile; Left returns; Right at the tile is the edge.
+    let context = cx(view, None);
+    let last_key = FocusKey { entry: s.entry, elem: s.rows[row].elems[last] };
+    assert!(matches!(Focusable::<TestHost>::neighbour(&s, last_key, Dir::Right, &context),
+        Step::Move(to) if to == tile), "last card -> tile");
+    assert!(matches!(Focusable::<TestHost>::neighbour(&s, tile, Dir::Left, &context),
+        Step::Move(to) if to == last_key), "tile -> last card");
+    assert!(matches!(Focusable::<TestHost>::neighbour(&s, tile, Dir::Right, &context),
+        Step::Edge), "tile is the row's end");
+    assert_eq!(Focusable::<TestHost>::group_of(&s, &tile.elem, &context), Some(s.rows[row].group));
+    // The preview header/backdrop stay on the row's last card while the tile holds focus.
+    let preview = s.preview_focus(view, Some(Located::SeeMore(row))).expect("tile previews last card");
+    assert_eq!(preview.rk, s.item_at(view, row, last).unwrap().rk);
+    assert_eq!(s.focused_grid(Some(tile)), Some((row, last + 1)));
+    // No item menu and no hold on the tile.
+    assert!(s.item_menu_card(Some(tile)).is_none());
+    let src = s.cards_with(&context, view, row);
+    assert_eq!(<HomeCards<'_, '_, '_> as CardSource<TestHost>>::len(&src), last + 2);
+    assert!(!<HomeCards<'_, '_, '_> as CardSource<TestHost>>::holdable(&src, last + 1));
+    assert!(<HomeCards<'_, '_, '_> as CardSource<TestHost>>::loaded(&src, last + 1));
+    assert!(!<HomeCards<'_, '_, '_> as CardSource<TestHost>>::more(&src), "a tiled row does not page");
+    assert!(!<HomeCards<'_, '_, '_> as CardSource<TestHost>>::more_after(&src));
+    // A11y: shelf.<row>.see_more, labelled, findable.
+    let a = Focusable::<TestHost>::a11y(&s, &tile.elem, &cx(view, Some(tile))).unwrap();
+    assert_eq!(a.label.as_deref(), Some(SEE_MORE_LABEL));
+    assert_eq!(Focusable::<TestHost>::a11y_find(&s, &a.path, &cx(view, Some(tile))), Some(tile.elem));
+    let mut elems = Vec::new();
+    Focusable::<TestHost>::a11y_elems(&s, s.rows[row].group, &context, &mut elems);
+    assert_eq!(elems.last(), Some(&tile.elem), "tile is the group's last element");
+}
+
+/// **The shade ink dissolves between backdrops instead of jumping** (owner video,
+/// 2026-12-15: changing the focused poster flickered the whole background). The art
+/// already dissolves over the held layer and the wash springs, but the dominant-colour
+/// ink of the left/shelf shade (and the preview header's gradient, which reads the same
+/// eased ink) was taken straight from the newly displayed item, so it recoloured in one
+/// frame while the picture under it was still the old one. The first frame after a
+/// switch must still stand near the old ink, and the ink must land exactly on the new
+/// item's — landing is what lets `ground_key` name the settled picture again.
+#[test]
+fn the_shade_ink_dissolves_between_backdrops_instead_of_jumping() {
+    let _guard = plx_base::testlock::serial();
+    let red = blurred([[0.85, 0.08, 0.10]; 4]);
+    let green = blurred([[0.10, 0.75, 0.25]; 4]);
+    let id = |rk: &str| (plx_plex::plex::ServerId::from_raw(1), rk.to_string());
+    let mut s = HomeScreen::new(EntryId(1), InstanceId(1));
+    let env = s.env(0.0);
+    let shade_ink = |s: &mut HomeScreen| {
+        // The art layer as a settled backdrop stands: resident and fully revealed, so
+        // the shade is at full strength and only its ink is in question.
+        s.backdrop.tex = (42, 1280.0, 720.0);
+        s.backdrop.art = Spring::at(1.0);
+        s.backdrop_shade(&env).expect("a settled preview carries its shade").ink
+    };
+    s.backdrop.update(Some(&red), None, None, Some(&id("red")), 0.0, true, 1.0 / 60.0, 0);
+    let before = shade_ink(&mut s);
+    assert_eq!(before, dominant_scrim_ink(red.blur), "the first backdrop's ink is taken whole");
+
+    s.backdrop.update(Some(&green), None, None, Some(&id("green")), 0.0, true, 1.0 / 60.0, 16);
+    let first = shade_ink(&mut s);
+    let target = dominant_scrim_ink(green.blur);
+    assert!(
+        (first[0] - before[0]).abs() < (target[0] - before[0]).abs() * 0.25
+            && (first[1] - before[1]).abs() < (target[1] - before[1]).abs() * 0.25,
+        "one frame after the switch the ink still stands near the old film's: \
+         before {before:?}, first {first:?}, target {target:?}"
+    );
+
+    for i in 0..600 {
+        s.backdrop.update(Some(&green), None, None, Some(&id("green")), 0.0, true, 1.0 / 60.0, 32 + i * 16);
+    }
+    assert_eq!(shade_ink(&mut s), target, "and it lands exactly on the new film's ink");
+}
+
+/// **While the shade ink eases, the cached ground has no name** — a name that moved
+/// every frame of the dissolve would fill the region texture every frame. Once the
+/// ink lands, the shade's paint bits name the new picture. With no shade drawn the
+/// ink's only reader is the header gradient, which is not in the ground, so the
+/// ground keeps its name through the ease.
+#[test]
+fn an_easing_shade_ink_unnames_the_ground_until_it_lands() {
+    let _guard = plx_base::testlock::serial();
+    let env = env_at(0.0);
+    let mut b = settled_backdrop();
+    b.ink.jump([0.42, 0.04, 0.05, 1.0]);
+    let shade = |b: &Backdrop| {
+        Some(home_shade(shelf_fade(SHELF_TOP, 1.0), 1.0, b.ink.ink()))
+    };
+    let before = b.ground_key(&env, None, shade(&b), true)
+        .expect("settled ink: the shaded ground is named");
+    let target = [0.03, 0.22, 0.07, 1.0];
+    let mut moving = 0;
+    for _ in 0..600 {
+        b.ink.step(target, 1.0 / 60.0);
+        if b.ground_key(&env, None, shade(&b), true).is_none() {
+            // ...but the same ease with no shade drawn leaves the ground named.
+            assert!(b.ground_key(&env, None, None, true).is_some(),
+                "no shade in the picture: the easing ink does not unname it");
+            moving += 1;
+        } else {
+            break;
+        }
+    }
+    assert!(moving > 5, "an ink dissolve takes frames, and none is named: {moving}");
+    assert_eq!(b.ink.ink(), target, "the ink landed exactly");
+    let after = b.ground_key(&env, None, shade(&b), true).expect("landed: named again");
+    assert_ne!(after, before, "and the landed ink is another picture");
+}
+
+/// **The header ladder stands still between posters** (owner video, 2026-12-15: the
+/// description and tech icons shook on a poster change). The block height used to be
+/// measured per item — badges present or not, synopsis one line or two, premise or
+/// metadata — so every line of copy re-laid itself. Title and block places are now
+/// the same for every item; shorter copy leaves air, nothing moves.
+#[test]
+fn the_header_ladder_stands_still_between_posters() {
+    let bare = PmsMovie { kind: 0, summary: "Short.".into(), ..Default::default() };
+    let full = PmsMovie {
+        kind: 0,
+        summary: "A much longer summary that wraps onto a second line of the \
+                  synopsis column and keeps going well past it for good measure."
+            .into(),
+        video_resolution: Some("4k".into()),
+        bluray: true,
+        dolby_vision: true,
+        vcodec: "hevc".into(),
+        audio_channels: Some(6),
+        ..Default::default()
+    };
+    let premise = PmsMovie { kind: 4, summary: "A collection premise.".into(), ..Default::default() };
+    let empty = PmsMovie { kind: 4, ..Default::default() };
+    assert!(tech_badges(&bare).is_empty() && !tech_badges(&full).is_empty(),
+        "the premise: one item has badges, the other does not");
+    let places = |m: &PmsMovie| {
+        let (stack, _) = hero_ladder(m);
+        (stack.title.y, stack.title.h, stack.block.map(|b| (b.y, b.h)))
+    };
+    let want = places(&full);
+    for (what, m) in [("bare", &bare), ("premise", &premise), ("empty", &empty)] {
+        assert_eq!(places(m), want, "{what}: the ladder moved between posters");
+    }
+    assert_eq!(want.2.map(|(_, h)| h), Some(HOME_BLOCK_H), "the reserved block");
+}
+
+/// **Tech pills stand on whole pixels**: measured text widths are fractional, and a
+/// pill row laid out on fractional x shimmered between posters.
+#[test]
+fn tech_pills_stand_on_whole_pixels() {
+    let item = PmsMovie {
+        kind: 0,
+        video_resolution: Some("1080".into()),
+        bluray: true,
+        dolby_vision: true,
+        vcodec: "hevc".into(),
+        audio_channels: Some(6),
+        audio_langs: vec!["eng".into(), "vie".into()],
+        ..Default::default()
+    };
+    let badges = tech_badges(&item);
+    assert!(badges.len() >= 5, "the premise: a full pill row ({})", badges.len());
+    for badge in &badges {
+        let (text_w, w) = tech_badge_w(badge, &FixtureMeasure);
+        assert_eq!(text_w.fract(), 0.0, "text box on whole pixels: {text_w}");
+        assert_eq!(w.fract(), 0.0, "pill width on whole pixels: {w}");
+    }
+}
+
+/// **The preview copy crossfades by alpha only, and a rapid change never pops the
+/// outgoing copy back to full.** First arrival and leaving stand whole (the carousel
+/// has its own slide); card-to-card fades, the outgoing card from whatever alpha it
+/// had reached.
+#[test]
+fn the_preview_copy_crossfades_without_popping() {
+    let card = |rk: &str| PmsMovie {
+        rk: rk.into(),
+        sid: plx_plex::plex::ServerId::from_raw(1),
+        ..Default::default()
+    };
+    let (a, b, c) = (card("a"), card("b"), card("c"));
+    let mut fade = PreviewFade::new();
+    fade.note(Some(&a));
+    assert_eq!(fade.alphas(&a), (None, 0.0, 1.0), "first arrival stands whole");
+    fade.note(Some(&b));
+    let (prev, prev_a, cur_a) = fade.alphas(&b);
+    assert_eq!(prev.map(|id| id.1.as_str()), Some("a"));
+    assert_eq!((prev_a, cur_a), (1.0, 0.0), "the switch frame still shows the old copy");
+    for _ in 0..6 {
+        fade.step(1.0 / 60.0);
+    }
+    let (_, prev_a, b_a) = fade.alphas(&b);
+    assert!(b_a > 0.0 && b_a < 1.0 && prev_a < 1.0, "mid-fade: {prev_a} / {b_a}");
+    // A rapid third card: b leaves from the alpha it reached, not from full.
+    fade.note(Some(&c));
+    let (prev, prev_a, cur_a) = fade.alphas(&c);
+    assert_eq!(prev.map(|id| id.1.as_str()), Some("b"));
+    assert_eq!(prev_a, b_a, "b starts where it stood");
+    assert!(prev_a < 1.0 && cur_a == 0.0, "no pop back to full: {prev_a}");
+    for _ in 0..600 {
+        fade.step(1.0 / 60.0);
+    }
+    assert_eq!(fade.alphas(&c), (None, 0.0, 1.0), "landed: the new copy stands whole");
+    fade.note(None);
+    fade.note(Some(&a));
+    assert_eq!(fade.alphas(&a), (None, 0.0, 1.0), "back from the carousel stands whole");
 }

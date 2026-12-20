@@ -826,8 +826,8 @@ fn every_kind_of_reach_error_is_linted_on_to_stage_three_in_every_language() {
         (
             "an opener with no band to open",
             vec![(
-                r#"{ "id": "info", "when": "panel.info", "cells""#,
-                r#"{ "id": "info", "when": "!sections", "cells""#,
+                r#"{ "id": "chapters", "when": "panel.chapters", "cells""#,
+                r#"{ "id": "chapters", "when": "!sections", "cells""#,
             )],
             "HUD-E0802",
             "/layout/block/4/cells/0/segment/items/0/section".to_owned(),

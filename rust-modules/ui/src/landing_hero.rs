@@ -92,11 +92,11 @@ pub fn home_synopsis(summary: &str) -> crate::text_view::TextView<'_> {
 }
 
 /// The top of the tiles of the shelf under Home's hero at rest ([`crate::consts::PEEK_Y`] and the
-/// card's own drop): 768, where [`shelf_fade`] begins until the page scrolls.
+/// card's own drop): 578, where [`shelf_fade`] begins until the page scrolls.
 pub const SHELF_TOP: f32 = crate::consts::PEEK_Y + crate::consts::CARD_DY;
 
 /// **Home's shelf fade** (owner's board CW-13 v2): the hero photograph, darkened across the WHOLE
-/// width of the shelf under it so it reaches near-black at the Continue Watching row's caption line.
+/// width of the shelf under it so it reaches near-black at the first row's caption line.
 /// The captions stand straight on the backdrop with no plate behind them, so whatever bright thing
 /// the photograph holds behind them (a rock behind a progress bar, behind "5m left") has to be gone
 /// there, on every card, at every width, with no block to place behind each one.
@@ -105,40 +105,77 @@ pub const SHELF_TOP: f32 = crate::consts::PEEK_Y + crate::consts::CARD_DY;
 /// carried per vertex in its one pass (`AmbientWash::draw_ground`), in two segments: nothing at the
 /// tiles' top ([`SHELF_TOP`]), [`theme::shade::SHELF_MID_A`] at the tiles' mid-line (an ease in, so the
 /// start has no visible edge), and [`theme::shade::SHELF_FOOT_A`] at the caption line's top
-/// ([`crate::still_footer::Place::Below`], 1012), held from there to the panel's foot. It is the hero's,
+/// (the posters' foot plus the caption drop, 961 at rest), held from there to the panel's foot. It is the hero's,
 /// so it fades with the hero (`hero_a`, which is 0 once the page has scrolled to the shelves) and
 /// never touches Detail, which has no such shelf. `tiles_top` is the live top of the first shelf's
 /// tiles ([`SHELF_TOP`] at rest), so the fade rides the page as the dive moves the shelf. [`home_shade`] joins it
 /// with the side shade before either reaches the renderer.
 pub fn shelf_fade(tiles_top: f32, hero_a: f32) -> WashRamp {
     let k = hero_a.clamp(0.0, 1.0);
-    let tiles = Rect::new(0.0, tiles_top, crate::consts::SCR_W, crate::card_row::RowStyle::STILL.h);
+    let tiles = Rect::new(0.0, tiles_top, crate::consts::SCR_W, crate::card_row::RowStyle::HOME.h);
     WashRamp {
         ink: theme::scrim(1.0),
         stops: [
             (tiles.y, 0.0),
             (tiles.y + tiles.h * 0.5, theme::shade::SHELF_MID_A * k),
-            (crate::still_footer::Place::Below.line_top(tiles), theme::shade::SHELF_FOOT_A * k),
+            (tiles.y + tiles.h + theme::STILL_FOOTER_DROP, theme::shade::SHELF_FOOT_A * k),
         ],
     }
 }
 
-/// Home's fixed left shade and live shelf ramp use a single ink field, across both carousel art
-/// layers when the hero slides. The field stays put while title and controls move across it.
-///
-/// The field is the screen-space vignette ([`SideShade::Vignette`]): the panel darkened toward its
-/// foot and around a radial vignette centred up the hero, in pure black ([`theme::scrim_black`]).
-/// Its bottom fade covers the shelf captions (the reason the ramp existed) and its gains are
-/// `hero_a`'s, so the shade fades with the hero continuously.
-pub fn home_shade(_shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
-    use plx_gfx::gfx::scrim::{EdgeShade, GroundShade};
+/// **The dominant-colour scrim ink of one artwork**: its PMS `UltraBlurColors` corners
+/// (already on the hub row — no fetch, no pixel read on the focus path) reduced to the one
+/// hue the artwork is *about*, darkened until white copy reads over it. Corners vote by
+/// saturation squared, so a red suit on a dark ground tints red and a green field tints
+/// green, while grey/black corners barely vote; an envelope with no colour to take falls
+/// back to the neutral scrim ink. The winner keeps its channel balance (hue) and is scaled
+/// to a fixed dark ceiling — the tint is a ground, never a glow.
+pub fn dominant_scrim_ink(blur: [[f32; 3]; 4]) -> [f32; 4] {
+    let mut acc = [0.0f32; 3];
+    let mut total = 0.0f32;
+    for c in blur {
+        let c = c.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let sat = c.iter().fold(0.0f32, |m, v| m.max(*v)) - c.iter().fold(1.0f32, |m, v| m.min(*v));
+        let w = sat * sat;
+        for (a, v) in acc.iter_mut().zip(c) { *a += v * w; }
+        total += w;
+    }
+    if total < 0.002 {
+        return theme::scrim(1.0);
+    }
+    let mean = acc.map(|v| v / total);
+    let peak = mean.iter().fold(0.0f32, |m, v| m.max(*v));
+    if peak <= 0.0 {
+        return theme::scrim(1.0);
+    }
+    // Dark ceilings on the strongest channel AND on luminance (a saturated green is
+    // luminous at a peak a red reads dark at): hue survives, copy stays readable.
+    let luma = 0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2];
+    let k = (0.42 / peak).min(if luma > 0.0 { 0.17 / luma } else { f32::INFINITY });
+    [mean[0] * k, mean[1] * k, mean[2] * k, 1.0]
+}
+
+/// Home's tinted left shade joined with the shelf fade, in ONE ink: the focused film's
+/// dominant colour ([`dominant_scrim_ink`], or the neutral scrim when it has none), held
+/// dark under the info column at the left and feathering to clear at the right edge where
+/// the backdrop stands bare, while the shelf ramp darkens the foot across the width for
+/// the row's captions. The field stays put while title and controls move across it, and
+/// its gains are `hero_a`'s, so the shade fades with the hero continuously.
+pub fn home_shade(shelf: WashRamp, hero_a: f32, ink: [f32; 4]) -> crate::widgets::WashScrim {
+    use plx_gfx::gfx::scrim::{EdgeShade, GroundShade, SideShade};
     let k = hero_a.clamp(0.0, 1.0);
     let field = if k > 0.0 {
-        GroundShade::from_edge(EdgeShade::vignette([crate::consts::SCR_W, SCR_H], k))
+        GroundShade::from_edge(EdgeShade::new(
+            SideShade::Box { horizontal: theme::shade::HOME_SIDE_X, vertical: [0.0, theme::shade::HOME_SIDE_Y[1]] },
+            None,
+            shelf.stops,
+            theme::shade::HOME_SIDE_A * k,
+            theme::shade::EDGE_JOIN,
+        ))
     } else {
         GroundShade::NONE
     };
-    crate::widgets::WashScrim { ink: theme::scrim_black(1.0), field }
+    crate::widgets::WashScrim { ink, field }
 }
 
 /// Detail's continuous edge shade. At rest (`logo_progress == 0`) it shares Home's screen-space
@@ -285,27 +322,68 @@ mod tests {
 
     /// The owner's v2 ladder, pixel for pixel: an episode's one-line label tops out at 602 with the
     /// 120 px logo's foot at 586, a two-line synopsis at 566 with the title's foot at 550, a one-line
-    /// synopsis comes down a line (and its title with it), and every block ends at 638.
+    /// synopsis comes down a line (and its title with it), and every block ends at 402.
     #[test]
     fn home_ladder_positions() {
         let title_h = theme::logo::HERO_BAND_H;
         let one = home_rows(title_h, Some(HOME_LABEL_H));
-        assert_eq!(one.actions.y, 668.0);
+        assert_eq!(one.actions.y, 432.0);
         let b = one.block.unwrap();
-        assert_eq!((b.y, b.y + b.h), (602.0, 638.0), "the label's line box ends 30 above the actions");
-        assert_eq!(one.title.y + one.title.h, 586.0, "the logo's foot is 16 above the label");
+        assert_eq!((b.y, b.y + b.h), (366.0, 402.0), "the label's line box ends 30 above the actions");
+        assert_eq!(one.title.y + one.title.h, 350.0, "the logo's foot is 16 above the label");
         let two = home_rows(title_h, Some(2.0 * HOME_LABEL_H));
         let b = two.block.unwrap();
-        assert_eq!((b.y, b.y + b.h), (566.0, 638.0));
-        assert_eq!(two.title.y + two.title.h, 550.0);
+        assert_eq!((b.y, b.y + b.h), (330.0, 402.0));
+        assert_eq!(two.title.y + two.title.h, 314.0);
         assert_eq!(two.title.y + two.title.h, one.title.y + one.title.h - HOME_LABEL_H, "the second line moves the title up by one line");
         let bare = home_rows(title_h, None);
         assert!(bare.block.is_none());
-        assert_eq!(bare.title.y + bare.title.h, 638.0, "no block: the title stands the 30 above the actions");
+        assert_eq!(bare.title.y + bare.title.h, 402.0, "no block: the title stands the 30 above the actions");
     }
 
     /// Detail is untouched by Home's ladder: its title stands at 446 over a 566 foot and its action
     /// row at 838, nowhere near Home's.
+
+    #[test]
+    fn dominant_scrim_ink_takes_the_artworks_hue_and_stays_dark() {
+        // Spider-Man-ish red corners, Dragon-Ball-ish green corners (synthetic UltraBlur envelopes).
+        let red = dominant_scrim_ink([[0.85, 0.08, 0.10], [0.55, 0.05, 0.12], [0.30, 0.04, 0.20], [0.70, 0.10, 0.08]]);
+        assert!(red[0] > red[1] * 2.0 && red[0] > red[2] * 1.5, "red film, red tint: {red:?}");
+        let green = dominant_scrim_ink([[0.10, 0.75, 0.25], [0.15, 0.60, 0.30], [0.05, 0.45, 0.20], [0.20, 0.80, 0.35]]);
+        assert!(green[1] > green[0] * 2.0 && green[1] > green[2] * 1.5, "green film, green tint: {green:?}");
+        for ink in [red, green] {
+            let luma = 0.2126 * ink[0] + 0.7152 * ink[1] + 0.0722 * ink[2];
+            assert!(luma < 0.22, "dark enough for white copy over it: {ink:?} luma {luma}");
+            assert_eq!(ink[3], 1.0);
+        }
+        // No colour to take (grey / black envelope): the neutral dark fallback, not a hue.
+        for grey in [[[0.5, 0.5, 0.5]; 4], [[0.0, 0.0, 0.0]; 4]] {
+            let ink = dominant_scrim_ink(grey);
+            assert!((ink[0] - ink[1]).abs() < 0.02 && (ink[1] - ink[2]).abs() < 0.02, "neutral: {ink:?}");
+            assert!(ink[0] < 0.1, "dark: {ink:?}");
+        }
+    }
+
+    #[test]
+    fn home_shade_is_a_tinted_left_gradient_fading_right() {
+        let ink = dominant_scrim_ink([[0.85, 0.08, 0.10]; 4]);
+        let shade = home_shade(shelf_fade(SHELF_TOP, 1.0), 1.0, ink);
+        assert_eq!(shade.ink, ink, "the field carries the film's tint");
+        let left = shade.alpha(96.0, 400.0);
+        let mid = shade.alpha(960.0, 400.0);
+        let right = shade.alpha(1850.0, 400.0);
+        assert!(left > 0.65, "dark at the info column: {left}");
+        assert!(mid < left && right < mid, "fading right: {left} {mid} {right}");
+        assert!(right < 0.05, "backdrop clear at the right edge: {right}");
+        // The shelf foot stays near-black across the width for captions.
+        assert!(shade.alpha(1850.0, SCR_H - 10.0) > 0.8);
+        // Portrait shelf geometry: the first row's posters stand whole above the foot margin.
+        assert!(SHELF_TOP + crate::card_row::RowStyle::HOME.h <= SCR_H - crate::consts::MARGIN_Y + 40.0,
+            "poster row fits: top {SHELF_TOP}");
+        assert!(theme::hero::HOME_ACTIONS_Y + 60.0 < SHELF_TOP - crate::consts::CARD_DY - crate::consts::TITLE_DY,
+            "actions clear the shelf heading");
+    }
+
     #[test]
     fn detail_ladder_is_not_home_ladder() {
         let detail = hero_rows(120.0, 34.0, Some(30.0), Some(72.0), 566.0);

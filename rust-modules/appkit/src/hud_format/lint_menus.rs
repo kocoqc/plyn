@@ -375,7 +375,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
         code: "HUD-E1303",
         pointer: "/layout/block/0/cells/1/segment/items/3",
         base: Base::Classic,
-        edits: &[(r#""inset": 13,"#, r#""inset": 143,"#)],
+        edits: &[(r#""inset": { "value": 77, "if": { "chapters.present": 13 } },"#, r#""inset": 143,"#)],
         langs: &[],
         skew: 0.0,
         also: &[("HUD-E1303", "/layout/block/0/cells/1/segment/items/4")],
@@ -392,7 +392,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
         code: "HUD-E1302",
         pointer: "/layout/block/0/cells/1/segment/items/2",
         base: Base::Classic,
-        edits: &[(r#""inset": 13,"#, r#""inset": 143,"#), (r#""id": "row", "gap": 20,"#, r#""id": "row", "gap": 440,"#)],
+        edits: &[(r#""inset": { "value": 77, "if": { "chapters.present": 13 } },"#, r#""inset": 143,"#), (r#""id": "row", "gap": 20,"#, r#""id": "row", "gap": 440,"#)],
         langs: &[],
         skew: 0.0,
         also: &[
@@ -412,11 +412,11 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
     InvalidCase {
         name: "a 960-wide opener pops across the gap to its menu",
         code: "HUD-E1301",
-        pointer: "/layout/block/3/cells/0/rect/cells/2/actions/items/1",
+        pointer: "/layout/block/4/cells/0/rect/cells/2/actions/items/1",
         base: Base::Classic,
         edits: &[
             (r#""min_w": 352,"#, r#""min_w": 960,"#),
-            (r#""bleed": 16, "h": 236,"#, r#""bleed": 16, "h": 536,"#),
+            (r#""bleed": 16, "h": 236,"#, r#""bleed": 16, "h": 754,"#),
             (
                 r#"{ "id": "go_to_detail", "command": "go_to_detail", "widget": "button", "size": 70 }"#,
                 r#"{ "id": "go_to_detail", "command": "open_more", "page": "quality", "widget": "button", "size": 70 }"#,
@@ -579,8 +579,8 @@ mod tests {
 
     /// **A folded root asks for the room its rows need, and only a package that folds them is asked.** The case
     /// above is clean at every count of folded rows below its five (the root asks 600 up to three rows, 608 at four,
-    /// and 655 px is room enough), and the fifth makes it 668. Classic folds nothing, so its More menu asks 600 as it
-    /// always did.
+    /// and 655 px is room enough), and the fifth makes it 668. Classic folds only Info, so its More menu still
+    /// asks 600 as it always did.
     #[test]
     fn a_folded_root_asks_for_the_room_its_rows_need() {
         assert_eq!(more_menu::need_h(0), more_menu::NEED_H, "no folded row: the tallest page decides, as before");
@@ -599,8 +599,8 @@ mod tests {
             }
         });
         with_cx(CLASSIC_HUD, |cx| {
-            assert!(cx.compiled.folds().is_empty());
-            assert!(cx.states().all(|s| openers(s.state, 0).iter().all(|o| o.need_h == 600.0)));
+            assert_eq!(cx.compiled.folds().len(), 1, "classic folds only Info");
+            assert!(cx.states().all(|s| openers(s.state, 1).iter().all(|o| o.need_h == 600.0)));
         });
     }
 

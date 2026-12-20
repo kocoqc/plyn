@@ -64,11 +64,14 @@ pub enum Content {
 
 /// Where a source's styling comes from, which decides the geometry it renders in (plan
 /// `libass-text-subs` §2.1) and whether the viewer's text settings restyle it (§2.5).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// Written by the file's author: the video viewport, and the header is never ours to change.
-    #[default]
-    Authored,
+    /// Written by the file's author: the video viewport, and the header is the file's own but
+    /// for the viewer's picks `ass_ink` applies to it. `force_bottom` is the pick the held
+    /// header (and, for a script, its events) was built for: an embedded track's packets are
+    /// rewritten as they are fed to libass (`Native::append`), so the pick travels with the
+    /// source like a text track's style does.
+    Authored { force_bottom: bool },
     /// Synthesized from a text subtitle (`text_ass::header`): the full logical screen, and the
     /// header follows the viewer's size and position picks. The picks the header was synthesized
     /// for travel with it, so the worker sets the line spacing of the header it loads, not of
@@ -76,9 +79,27 @@ pub enum Origin {
     Text(super::text_style::TextStyle),
 }
 
+impl Default for Origin {
+    fn default() -> Self {
+        Origin::Authored { force_bottom: false }
+    }
+}
+
 impl Origin {
     pub fn is_text(self) -> bool {
         matches!(self, Origin::Text(_))
+    }
+
+    pub fn is_authored(self) -> bool {
+        matches!(self, Origin::Authored { .. })
+    }
+
+    /// Whether this source was built with force-to-bottom on.
+    pub fn force_bottom(self) -> bool {
+        match self {
+            Origin::Authored { force_bottom } => force_bottom,
+            Origin::Text(style) => style.force_bottom,
+        }
     }
 
     /// Extra pixels between lines the origin's renderer is set to, and whether it breaks lines by
@@ -86,7 +107,7 @@ impl Origin {
     /// breaking it always had.
     fn renderer_settings(self) -> Option<(f64, bool)> {
         match self {
-            Origin::Authored => None,
+            Origin::Authored { .. } => None,
             Origin::Text(style) => Some((super::text_style::line_spacing_for(style.scale(), style.font), true)),
         }
     }
@@ -807,11 +828,14 @@ fn track_text(source: &Source) -> &[u8] {
 /// an authored header never changes under one timeline except by the pick.
 fn restyles(old: &Source, new: &Source) -> bool {
     let kind = old.origin.is_text() && new.origin.is_text()
-        || old.origin == Origin::Authored && new.origin == Origin::Authored && old.id == new.id;
+        || old.origin.is_authored() && new.origin.is_authored() && old.id == new.id;
     kind
         && std::mem::discriminant(&old.content) == std::mem::discriminant(&new.content)
         && source_fonts(old) == source_fonts(new)
-        && track_text(old) != track_text(new)
+        && (track_text(old) != track_text(new)
+            // Force-to-bottom toggled on a header it does not change (no top style, but a cue
+            // carries `\an8`): the events must be re-fed rewritten, or left as written.
+            || old.origin.force_bottom() != new.origin.force_bottom())
 }
 
 /// A sidecar script's timings, kept whether or not it is windowed: what a rendered frame is valid
@@ -890,12 +914,19 @@ impl Engine {
         if !source.origin.is_text() || self.error.is_some() {
             return None;
         }
-        Some(match &source.content {
+        let set = match &source.content {
             Content::Embedded { events, .. } => aligns::of_events(events, now_ms),
             Content::Script { .. } => match &self.script {
                 Some(scripted) => aligns::of_script(&scripted.index, now_ms),
                 None => aligns::ScriptAligns::at(&mut self.aligns_index, source, now_ms),
             },
+        };
+        // Forced to the bottom, every cue draws on the bottom row whatever style it names, so
+        // the HUD lift treats it as bottom-anchored.
+        Some(if source.origin.force_bottom() && !set.is_empty() {
+            AlignSet { bottom: true, middle: false, top: false }
+        } else {
+            set
         })
     }
 
@@ -1325,7 +1356,7 @@ thread_local! {
 fn chosen_font(source: &Source) -> Option<SubtitleFont> {
     match source.origin {
         Origin::Text(style) => Some(style.font),
-        Origin::Authored => None,
+        Origin::Authored { .. } => None,
     }
 }
 
@@ -1556,7 +1587,17 @@ impl Native {
         if let Content::Embedded { events, .. } = &source.content {
             let fonts = source_fonts(source);
             for event in &events[from..] {
-                let wanted = self.selection.wanted(&event.payload);
+                // An authored packet's inline placement (`\an8`, `\pos`) is rewritten here, at
+                // the one place packets reach libass, so the store keeps the file's own bytes
+                // and toggling the pick re-feeds them either way (`restyles`).
+                let moved;
+                let payload: &[u8] = if source.origin.force_bottom() && source.origin.is_authored() {
+                    moved = super::ass_ink::force_bottom_event(&event.payload);
+                    moved.as_deref().unwrap_or(&event.payload)
+                } else {
+                    &event.payload
+                };
+                let wanted = self.selection.wanted(payload);
                 if !wanted.is_empty() {
                     self.admit(fonts, &wanted);
                     self.log_fonts(fonts.len());
@@ -1564,8 +1605,8 @@ impl Native {
                 if unsafe {
                     plx_ass_chunk(
                         self.ptr,
-                        event.payload.as_ptr(),
-                        event.payload.len(),
+                        payload.as_ptr(),
+                        payload.len(),
                         event.start_ms,
                         event.duration_ms,
                     )

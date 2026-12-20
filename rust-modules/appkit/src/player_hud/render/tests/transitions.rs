@@ -170,13 +170,13 @@ fn halfway_the_tabs_stand_half_way_and_the_title_block_is_half_seen() {
 
     let at_compact = draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true);
     let at_info = draw_in(&compiled, &mut motion(Section::Info, 1.0, 1.0), &store, OPEN_INFO, NONE, false);
-    let off = label_y(&at_compact, "Info") - c.y;
-    assert!(near(label_y(&at_info, "Info") - m.y, off), "a tab's label stands the same in its band wherever the band is");
+    let off = label_y(&at_compact, "Chapters") - c.y;
+    assert!(near(label_y(&at_info, "Chapters") - m.y, off), "a tab's label stands the same in its band wherever the band is");
 
     let mid = draw_in(&compiled, &mut motion(Section::Info, 0.5, 0.5), &store, OPEN_INFO, NONE, false);
-    assert!(near(label_y(&mid, "Info"), c.y + 0.5 * (m.y - c.y) + off), "the tab stands half way: {} between {} and {}", label_y(&mid, "Info"), c.y, m.y);
-    assert_eq!(mid.1.iter().filter(|r| r.text == "Info").count(), 1, "and once: the tab is not drawn by two walks");
-    let ink = |c: &Census| c.1.iter().find(|r| r.text == "Info").unwrap().ink[3];
+    assert!(near(label_y(&mid, "Chapters"), c.y + 0.5 * (m.y - c.y) + off), "the tab stands half way: {} between {} and {}", label_y(&mid, "Chapters"), c.y, m.y);
+    assert_eq!(mid.1.iter().filter(|r| r.text == "Chapters").count(), 1, "and once: the tab is not drawn by two walks");
+    let ink = |c: &Census| c.1.iter().find(|r| r.text == "Chapters").unwrap().ink[3];
     assert!(near(ink(&mid), ink(&at_info)), "the tab does not fade");
 
     assert!(all_near(&title_alphas(&at_compact, 136.0, 40), 1.0), "the title block is whole at rest");
@@ -206,7 +206,7 @@ fn the_held_frame_is_the_compact_hud_whole_and_the_up_frame_has_none_of_it() {
     let at_compact = draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true);
 
     let held = draw_in(&compiled, &mut motion(Section::Info, 0.0, 0.0), &store, OPEN_INFO, NONE, false);
-    assert!(near(label_y(&held, "Info"), label_y(&at_compact, "Info")), "the tabs stand in the compact state's place");
+    assert!(near(label_y(&held, "Chapters"), label_y(&at_compact, "Chapters")), "the tabs stand in the compact state's place");
     assert!(all_near(&title_alphas(&held, 136.0, 40), 1.0), "the title block is whole on the held frame");
     assert!(all_near(&bar_alphas(&held), 1.0), "…and the bar");
     assert!(near(scrim_of(&held).y, compact.scrim.unwrap().y), "…and the scrim is the compact one");
@@ -225,7 +225,7 @@ fn a_press_turning_the_motion_round_has_no_jump() {
     let (compiled, store) = (rising(), store());
     let (compact, info) = (state(&compiled, 0), state(&compiled, OPEN_INFO));
     let (c, m) = (band(compact, "tabs").y, band(info, "tabs").y);
-    let off = label_y(&draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true), "Info") - c;
+    let off = label_y(&draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true), "Chapters") - c;
 
     let mut row = HudMotion::new();
     let mut present = Present::new();
@@ -234,7 +234,7 @@ fn a_press_turning_the_motion_round_has_no_jump() {
     // one frame as the screen hands it: `open` the logical sections, the middle up when none is
     let look = |row: &mut HudMotion, open: u8, what: &str| {
         let drew = draw_in(&compiled, row, &store, open, NONE, open == 0);
-        let (y, page) = (label_y(&drew, "Info") - off, row.page_appear());
+        let (y, page) = (label_y(&drew, "Chapters") - off, row.page_appear());
         assert!((y - (c + page * (m - c))).abs() < 0.05, "{what}: the tabs stand at {y}, page {page} puts them at {}", c + page * (m - c));
         let seen = title_alphas(&drew, 136.0, 40);
         if page < 0.999 {
@@ -309,7 +309,7 @@ fn a_switch_moves_the_tabs_between_the_two_sections_places_with_the_title_block_
     let (yc, yi) = (band(chapters, "tabs").y, band(info, "tabs").y);
     assert!((yc - yi).abs() > 5.0, "the two sections put the tabs in two places: {yc} and {yi}");
     let compact = state(&compiled, 0);
-    let off = label_y(&draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true), "Info") - band(compact, "tabs").y;
+    let off = label_y(&draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true), "Chapters") - band(compact, "tabs").y;
 
     for (a_chapters, a_info) in [(0.9, 0.1), (0.5, 0.5), (0.3, 0.7), (0.02, 0.98)] {
         let mut row = HudMotion::new();
@@ -319,8 +319,8 @@ fn a_switch_moves_the_tabs_between_the_two_sections_places_with_the_title_block_
         row.set_page_for_test(1.0);
         let drew = draw_in(&compiled, &mut row, &store, OPEN_INFO, NONE, false);
         let mean = (a_chapters * yc + a_info * yi) / (a_chapters + a_info);
-        assert!(near(label_y(&drew, "Info") - off, mean), "chapters {a_chapters}, info {a_info}: the tabs stand at {} not the weighted mean {mean}", label_y(&drew, "Info") - off);
-        assert_eq!(drew.1.iter().filter(|r| r.text == "Info").count(), 1, "the tab is drawn once, not once per section");
+        assert!(near(label_y(&drew, "Chapters") - off, mean), "chapters {a_chapters}, info {a_info}: the tabs stand at {} not the weighted mean {mean}", label_y(&drew, "Chapters") - off);
+        assert_eq!(drew.1.iter().filter(|r| r.text == "Chapters").count(), 1, "the tab is drawn once, not once per section");
         assert!(clock(&drew).is_none(), "the bar is gone");
         assert!(!has_discs(&drew), "…and the title block's discs: {:?}", drew.2);
         assert!(title_alphas(&drew, 136.0, 40).is_empty(), "nothing of the title block is drawn at all");
@@ -339,10 +339,10 @@ fn classic_in_motion_fades_its_title_bar_and_row_and_moves_nothing_else() {
     assert_eq!(compact.scrim, info.scrim, "…and its scrim is the same rect");
     let rest = draw_in(&compiled, &mut HudMotion::new(), &store, 0, NONE, true);
     assert!(all_near(&title_alphas(&rest, 96.0, 54), 1.0) && all_near(&bar_alphas(&rest), 1.0), "classic's title block and bar are whole at rest");
-    let ink = |c: &Census| c.1.iter().find(|r| r.text == "Info").unwrap().ink[3];
+    let ink = |c: &Census| c.1.iter().find(|r| r.text == "Chapters").unwrap().ink[3];
     for page in [0.25, 0.5, 0.75] {
         let mid = draw_in(&compiled, &mut motion(Section::Info, 0.5, page), &store, OPEN_INFO, NONE, false);
-        assert!(near(label_y(&mid, "Info"), label_y(&rest, "Info")), "page {page}: the tab did not move");
+        assert!(near(label_y(&mid, "Chapters"), label_y(&rest, "Chapters")), "page {page}: the tab did not move");
         assert!(near(ink(&mid), ink(&rest)), "page {page}: nor fade");
         assert_eq!(scrim_of(&mid), compact.scrim.unwrap(), "page {page}: a fixed scrim stands still");
         assert!(all_near(&title_alphas(&mid, 96.0, 54), 1.0 - page), "page {page}: the title block is seen at {}: {:?}", 1.0 - page, title_alphas(&mid, 96.0, 54));

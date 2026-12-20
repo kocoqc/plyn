@@ -52,12 +52,15 @@ pub(crate) use plx_base::hold::{clamp_hold, HOLD_ROWS};
 /// raw index names. Holding the window to this size keeps the two from ever disagreeing.
 pub const MAX_SHELF_ITEMS: usize = 24;
 
-/// `PmsMovie::kind` of a movie, a TV show, a season and an episode (a collection is 4).
+/// `PmsMovie::kind` of a movie, a TV show, a season and an episode (a collection is 4, a folder
+/// of the Folders listing is 5 — not a metadata item at all: no ratingKey, opened by the
+/// `parent` value in [`PmsMovie::folder_parent`]).
 pub const KIND_MOVIE: c_int = 0;
 pub const KIND_SHOW: c_int = 1;
 pub const KIND_SEASON: c_int = 2;
 pub const KIND_EPISODE: c_int = 3;
 pub const KIND_COLLECTION: c_int = 4;
+pub const KIND_FOLDER: c_int = 5;
 
 pub fn listable(type_str: &str) -> bool {
     matches!(type_str, "movie" | "show" | "season" | "episode")
@@ -114,7 +117,13 @@ pub struct PmsMovie {
     #[serde(with = "record::blur_bits")]
     pub blur: [[f32; 3]; 4],
     pub has_blur: bool,
-    pub kind: c_int, // 0 = movie, 1 = show, 2 = season, 3 = episode, 4 = collection
+    pub kind: c_int, // 0 = movie, 1 = show, 2 = season, 3 = episode, 4 = collection, 5 = folder
+    /// A folder row's opening address: the `parent` value its key carried
+    /// (`/library/sections/{k}/folder?parent=…`), asked back verbatim to drill in. `None` on
+    /// every media row. Kept out of `rk` on purpose: a folder has no ratingKey, and every
+    /// identity, hold and menu reader trusts `rk` to name a metadata item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_parent: Option<String>,
     pub resume_ms: i64,  // viewOffset — drives the Continue Watching resume bar
     pub show_rk: String, // parent show rk (episode: grandparent; season: parent)
     /// The title's catalog id, decoded once from `guid` (`plex://movie|show/<24 hex>`); `None` when
@@ -196,6 +205,33 @@ pub struct PmsMovie {
     /// to caption a library grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_info: Option<SortInfo>,
+    /// Default version's audio channel count (`Media.audioChannels`, 6 = 5.1), for the
+    /// Home info header's tech badges. `None` when the listing sent none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_channels: Option<i64>,
+    /// Audio/subtitle language codes (ISO-639, lower-case) from the default part's
+    /// streams, when the listing carries `Stream[]` at all — hub listings may omit it,
+    /// and then these stay empty rather than guessed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_langs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_langs: Vec<String>,
+    /// The part's file path names a Blu-ray source (bluray/bdrip/remux…).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bluray: bool,
+    /// The full provider scores (`Rating[]`: IMDb, RT tomato + popcorn,
+    /// TMDB) when the response carried the array. Hub listings strip it,
+    /// leaving only the flat pair in `sort_info`/`audience_rating`, so
+    /// Home cards are enriched from their metadata record
+    /// (`enrich_cards`); empty means "not fetched yet", never "no scores".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratings: Vec<crate::metadata::Rating>,
+    /// `ratings` came from the item's own metadata record (enrich), so a
+    /// sparse array is the server's whole answer, not a listing's
+    /// truncated one — a hub row can carry a partial `Rating[]` (IMDb
+    /// alone) while Detail shows four providers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ratings_fetched: bool,
 }
 
 // Remote derive keeps the field rules in one place while allowing non-inlined trait entry
@@ -585,7 +621,7 @@ pub(crate) fn clean(s: &str) -> String {
 /// `false` rather than a zero a reader could mistake for a value.
 fn fill_caption_facts(m: &mut PmsMovie, it: &plx_plex::plex::Metadata) {
     let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
-    m.subtype = some(&it.subtype);
+    m.subtype = (m.kind == KIND_COLLECTION).then(|| some(&it.subtype)).flatten();
     m.smart = m.kind == KIND_COLLECTION && it.smart;
     // The wire half is `Metadata::listing_facts`, the one rule the Watchlist's matched copies read too.
     let facts = it.listing_facts();
@@ -604,6 +640,44 @@ fn fill_caption_facts(m: &mut PmsMovie, it: &plx_plex::plex::Metadata) {
     m.leaf_count = facts.leaf_count;
     m.viewed_leaf_count = facts.viewed_leaf_count;
     m.added_at = (it.added_at > 0).then_some(it.added_at);
+}
+
+/// The `parent` value a folder row's key carries (`/library/sections/{k}/folder?parent=…`),
+/// percent-decoded, or `None` when the key names no parent (a plain directory key is not a
+/// folder address this listing can drill into).
+pub fn folder_parent_of_key(key: &str) -> Option<String> {
+    let query = key.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("parent=") {
+            let decoded = percent_decode(value);
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+/// Percent-decode one query value (`%XX`, `+` as space); a malformed escape is kept verbatim,
+/// because the value is asked back to the server that sent it either way.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => { out.push(b' '); i += 1; }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => { out.push((hi * 16 + lo) as u8); i += 3; }
+                    _ => { out.push(bytes[i]); i += 1; }
+                }
+            }
+            b => { out.push(b); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parse one Plex `Metadata` item (from a section listing OR a hub) into a catalog row.
@@ -630,6 +704,7 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
         "season" => 2,
         "episode" => 3,
         "collection" => KIND_COLLECTION,
+        "folder" => KIND_FOLDER,
         _ => 0,
     };
     match m.kind {
@@ -656,14 +731,14 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     // movies/episodes key on viewCount absence (docs/pms-api.md §2)
     m.unwatched = match m.kind {
         1 | 2 => it.viewed_leaf_count == 0 && it.leaf_count > 0,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_FOLDER => false,
         _ => it.view_count == 0,
     };
     // …and DONE is its own question, not the negation of that one: for a container it takes ALL the
     // leaves, so a show three episodes in is neither (see the `watched` field's doc).
     m.watched = match m.kind {
         1 | 2 => it.leaf_count > 0 && it.viewed_leaf_count >= it.leaf_count,
-        KIND_COLLECTION => false,
+        KIND_COLLECTION | KIND_FOLDER => false,
         _ => it.view_count > 0,
     };
     // `childCount` is a collection's member count and a show's season count; on a movie, episode
@@ -675,7 +750,10 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     // A show's, a season's and an episode's listing row carries the same sort facts a movie's does
     // (`lastViewedAt`, `viewCount`, the scores and their providers, an episode's media); a container's
     // episode counts are `leaf_count` / `viewed_leaf_count` above. Only a collection keeps none.
-    if matches!(m.kind, 0 | KIND_SHOW | KIND_SEASON | KIND_EPISODE) { m.sort_info = Some(SortInfo::of(it)); }
+    if matches!(m.kind, 0 | KIND_SHOW | KIND_SEASON | KIND_EPISODE) {
+        m.sort_info = Some(SortInfo::of(it));
+        m.ratings = crate::metadata::ratings_array(it);
+    }
     m.title = clean(&it.title);
     m.year = it.year as c_int;
     m.rating = clean(&it.content_rating);
@@ -684,7 +762,7 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     } else {
         0
     };
-    m.resume_ms = if m.kind == KIND_COLLECTION { 0 } else { it.view_offset };
+    m.resume_ms = if matches!(m.kind, KIND_COLLECTION | KIND_FOLDER) { 0 } else { it.view_offset };
     // poster: prefer the show poster for episodes (grandparentThumb) so a landscape
     // episode still doesn't fill a portrait card
     let thumb = if it.grandparent_thumb.is_empty() {
@@ -716,12 +794,50 @@ pub fn parse_item(it: &plx_plex::plex::Metadata, sid: ServerId) -> PmsMovie {
     m.logo = it.clear_logo().map(str::to_owned);
     m.summary = clean(&it.summary);
     m.rk = clean(&it.rating_key);
+    if m.kind == KIND_FOLDER {
+        // A folder row is an address, not an item: its key's `parent` value opens it, and
+        // whatever ratingKey-shaped field the server sent must not be mistaken for one.
+        m.folder_parent = folder_parent_of_key(&it.key)
+            .or_else(|| (!m.rk.is_empty()).then(|| m.rk.clone()));
+        m.rk = String::new();
+        m.thumb = String::new();
+        m.art = String::new();
+    }
     // the default version: codecs + Part[0].key (movies/episodes; a show container has none)
     if let Some((_, md)) = it.media_version(None) {
         m.vcodec = clean(&md.video_codec);
         m.acodec = clean(&md.audio_codec);
+        m.audio_channels = (md.audio_channels > 0).then_some(md.audio_channels);
         if let Some(p0) = md.part.first() {
             m.part = clean(&p0.key);
+            let file = p0.file.to_ascii_lowercase();
+            m.bluray = ["bluray", "blu-ray", "bdrip", "bdremux", "bdmv"].iter().any(|t| file.contains(t));
+            for stream in &p0.stream {
+                // External/sidecar subtitles (streamType 3 with a delivery
+                // `key`, e.g. a .srt beside the film) count exactly like
+                // embedded ones; some carry only a BCP-47 `languageTag`.
+                let mut code = stream.language_code.trim().to_ascii_lowercase();
+                if code.is_empty() || code == "und" {
+                    code = stream.language_tag.trim().to_ascii_lowercase()
+                        .split(['-', '_']).next().unwrap_or_default().to_string();
+                    code = match code.as_str() {
+                        "en" => "eng".to_string(),
+                        "vi" => "vie".to_string(),
+                        _ => code,
+                    };
+                }
+                if code.is_empty() || code == "und" {
+                    continue;
+                }
+                let langs = match stream.stream_type {
+                    2 => &mut m.audio_langs,
+                    3 => &mut m.sub_langs,
+                    _ => continue,
+                };
+                if !langs.contains(&code) {
+                    langs.push(code);
+                }
+            }
         }
     }
     if m.kind == 0 || m.kind == 3 {
@@ -2301,21 +2417,374 @@ fn place_heroes(pool: Vec<(Arc<PmsMovie>, String, usize)>, build: &mut HubBuild)
 /// than after it (`plx_base::task::beside`). The read-ahead behind its preview is NOT: it starts
 /// once both answered, so a source whose hub list fails costs one extra request (the deck's), not
 /// the deck's and its look-ahead pages on every retry.
-fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)]) -> Option<SourceBuild> {
-    let (build, cw) = std::thread::scope(|s| {
+/// The synthetic Home shelf of Vietnamese movies (owner, 2026-12-15), built per source in
+/// [`fetch_source`] from each movie library's country filter. Its id is ours, not PMS's.
+pub const VIETNAM_HUB_ID: &str = "home.movies.vietnam";
+const VIETNAM_TITLE: &str = "Phim Việt Nam";
+/// The synthetic "Movies" / "TV Shows" Home shelves (owner, 2026-12-15): every library of
+/// the kind, in that library's catalog sort, standing Movies, Phim Việt Nam, TV Shows after Continue Watching. Their ids are ours, not PMS's.
+pub const MOVIES_HUB_ID: &str = "home.movies.all";
+pub const SHOWS_HUB_ID: &str = "home.television.all";
+const MOVIES_TITLE: &str = "Movies";
+const SHOWS_TITLE: &str = "TV Shows";
+
+/// The country tag id naming Vietnam in a section's `country` filter directory, however the
+/// server's metadata agent spells it. `None` when the library holds no Vietnamese film.
+fn vietnam_country_tag(directory: &[plx_plex::plex::LibrarySection]) -> Option<String> {
+    directory.iter()
+        .find(|entry| matches!(entry.title.trim().to_lowercase().as_str(),
+            "vietnam" | "viet nam" | "việt nam"))
+        .map(|entry| entry.key.clone())
+        .filter(|key| !key.is_empty())
+}
+
+/// The shelf for `items`, or `None` when empty — the row hides rather than heading nothing.
+/// `key` is the first contributing library's listing, so a ring reload re-reads the
+/// same answer; the row does not page (`more` false), its preview is the row.
+fn synthetic_shelf(hub_id: &str, title: &str, items: Vec<Arc<PmsMovie>>, key: String) -> Option<Shelf> {
+    if items.is_empty() { return None; }
+    let total = items.len();
+    Some(Shelf {
+        title: title.into(), hub_id: hub_id.into(), key,
+        positions: (0..total).collect(), items, total,
+        offset: 0, end: total, more: false, shown: 0,
+        row: Default::default(), epoch: 0, library: ShelfLibrary::Mixed,
+    })
+}
+
+/// **Vietnamese movies on this server**: every movie library's `country` filter directory is
+/// asked for its Vietnam tag, and that library's filtered listing (`type=1&country=<tag>`,
+/// newest first) contributes its films. PMS has no original-language filter directory, so
+/// country is the source; a film whose metadata names no country is not in the row. Any
+/// failure answers empty — this shelf must never fail the source's Home.
+fn fetch_vietnamese(c: &plx_plex::plex::Client, sid: ServerId) -> Option<Shelf> {
+    let sections = c.sections()?;
+    let mut items: Vec<Arc<PmsMovie>> = Vec::new();
+    let mut key = String::new();
+    for section in sections.directory.iter().filter(|s| s.kind == "movie") {
+        let Ok(section_key) = section.key.parse::<i64>() else { continue };
+        let filters = [("type".to_string(), "1".to_string())];
+        let Some(directory) = c.section_directory(section_key, "country", &filters) else { continue };
+        let Some(tag) = vietnam_country_tag(&directory.directory) else { continue };
+        let terms = [("type".to_string(), "1".to_string()), ("country".to_string(), tag.clone())];
+        let query = plx_plex::plex::SectionQuery {
+            section_key, sort: "addedAt:desc", filters: &terms,
+            start: 0, size: MAX_SHELF_ITEMS as i64, include_meta: false, folder_parent: None,
+        };
+        let Some(listing) = c.section_items_query(&query) else { continue };
+        if key.is_empty() {
+            key = format!("/library/sections/{section_key}/all?type=1&country={tag}&sort=addedAt:desc");
+        }
+        for item in &listing.metadata {
+            if items.len() >= MAX_SHELF_ITEMS { break; }
+            if let Some(card) = shelf_card(item, sid) {
+                if !items.iter().any(|m| m.rk == card.rk) { items.push(Arc::new(card)); }
+            }
+        }
+    }
+    synthetic_shelf(VIETNAM_HUB_ID, VIETNAM_TITLE, items, key)
+}
+
+/// **Movies / TV Shows on this server**: every library of the kind contributes its listing
+/// (`type=1` / `type=2`) in THAT library's current catalog sort (`sorts`: section key to
+/// PMS sort term — live where known, else the persisted saved-view sort; absent = the
+/// catalog default, Title A–Z), merged and deduped to one shelf each, capped at the shelf
+/// window. Libraries of one kind with different sorts each contribute in their own order;
+/// the merge concatenates in section order. The key is the first contributing library's
+/// listing — the "Xem thêm" tile's full-library destination. Any failure answers empty for
+/// that row; these shelves must never fail the source's Home.
+fn fetch_library_rows(
+    c: &plx_plex::plex::Client, sid: ServerId, sorts: &[(i64, String)],
+) -> (Option<Shelf>, Option<Shelf>) {
+    let Some(sections) = c.sections() else { return (None, None) };
+    let row = |kind: &str, type_code: &str, hub_id: &str, title: &str| {
+        let mut items: Vec<Arc<PmsMovie>> = Vec::new();
+        let mut key = String::new();
+        for section in sections.directory.iter().filter(|s| s.kind == kind) {
+            let Ok(section_key) = section.key.parse::<i64>() else { continue };
+            let sort = sorts.iter().find(|(key, _)| *key == section_key)
+                .map_or("titleSort:asc", |(_, sort)| sort.as_str());
+            let terms = [("type".to_string(), type_code.to_string())];
+            let query = plx_plex::plex::SectionQuery {
+                section_key, sort, filters: &terms,
+                start: 0, size: MAX_SHELF_ITEMS as i64, include_meta: false, folder_parent: None,
+            };
+            let Some(listing) = c.section_items_query(&query) else { continue };
+            if key.is_empty() {
+                key = format!("/library/sections/{section_key}/all?type={type_code}&sort={sort}");
+            }
+            for item in &listing.metadata {
+                if items.len() >= MAX_SHELF_ITEMS { break; }
+                if let Some(card) = shelf_card(item, sid) {
+                    if !items.iter().any(|m| m.rk == card.rk) { items.push(Arc::new(card)); }
+                }
+            }
+        }
+        synthetic_shelf(hub_id, title, items, key)
+    };
+    (
+        row("movie", "1", MOVIES_HUB_ID, MOVIES_TITLE),
+        row("show", "2", SHOWS_HUB_ID, SHOWS_TITLE),
+    )
+}
+
+/// Copy a representative episode's media facts onto its show/season card,
+/// so the Home header can badge the container (4K / codec / channels…)
+/// like a movie, plus the container's OWN provider scores (`full.ratings`,
+/// fetched from the show/season record — never the episode's). Identity,
+/// art and counts stay the container's own. Episode facts only land when
+/// the episode read actually answered (`vcodec` present); a ratings-only
+/// answer must not blank format facts the card already had.
+fn with_episode_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
+    let mut out = card.clone();
+    if !full.vcodec.is_empty() {
+        out.video_resolution = full.video_resolution.clone();
+        out.hdr = full.hdr;
+        out.dolby_vision = full.dolby_vision;
+        out.vcodec = full.vcodec.clone();
+        out.acodec = full.acodec.clone();
+        out.audio_channels = full.audio_channels;
+        out.audio_langs = full.audio_langs.clone();
+        out.sub_langs = full.sub_langs.clone();
+        out.bluray = full.bluray;
+    }
+    if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
+    if !full.ratings.is_empty() { out.ratings_fetched = true; }
+    // The container's OWN summary (never the episode's), when the
+    // listing stripped it and the header would stand bare.
+    if out.summary.trim().is_empty() { out.summary = full.summary.clone(); }
+    out
+}
+
+/// A movie/episode card whose listing carried no stream languages:
+/// hub listings strip `Stream[]`, so its ENG/VIE badges would stand
+/// missing beside a film that plainly has subtitles.
+fn needs_language_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && card.audio_langs.is_empty() && card.sub_langs.is_empty()
+}
+
+/// A movie/episode card whose listing carried no media facts: some hub
+/// rows (a curated list like Santa's Nice List) strip `Media` entirely,
+/// so the header shows no 4K/codec/audio badges at all.
+fn needs_format_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && (card.vcodec.is_empty() || card.video_resolution.is_none()
+            || card.audio_channels.is_none())
+}
+
+/// A card whose listing carried no full `Rating[]`: hub listings strip
+/// the array, leaving only the flat rating/audience pair, or carry a
+/// truncated array (IMDb alone on a Continue Watching card whose
+/// Detail shows IMDb + tomato + popcorn + TMDB). Fewer than the three
+/// pills a poster can show, not yet read from the item's own record,
+/// means providers may be missing.
+/// A card whose listing stripped its summary: the Home header then
+/// shows title/badges with no synopsis under them, while Detail
+/// (About) has the text. Episodes are the visible case.
+fn needs_summary_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && card.summary.trim().is_empty()
+}
+
+fn needs_rating_enrich(card: &PmsMovie) -> bool {
+    matches!(card.kind, KIND_MOVIE | KIND_SHOW | KIND_SEASON | KIND_EPISODE)
+        && !card.rk.is_empty()
+        && !card.ratings_fetched
+        && card.ratings.len() < 3
+}
+
+/// Fill only the language/score facts a card lacks from its full
+/// metadata record (external/sidecar subtitle streams included —
+/// `parse_item` reads every streamType-3 stream, keyed or embedded
+/// alike; scores are the full `Rating[]` array).
+fn with_language_facts(card: &PmsMovie, full: &PmsMovie) -> PmsMovie {
+    let mut out = card.clone();
+    // Format facts the listing stripped, filled from the own record.
+    if out.video_resolution.is_none() { out.video_resolution = full.video_resolution.clone(); }
+    if !out.hdr { out.hdr = full.hdr; }
+    if !out.dolby_vision { out.dolby_vision = full.dolby_vision; }
+    if out.vcodec.is_empty() { out.vcodec = full.vcodec.clone(); }
+    if out.acodec.is_empty() { out.acodec = full.acodec.clone(); }
+    if out.audio_channels.is_none() { out.audio_channels = full.audio_channels; }
+    if !out.bluray { out.bluray = full.bluray; }
+    if out.summary.trim().is_empty() { out.summary = full.summary.clone(); }
+    if out.aired.is_empty() { out.aired = full.aired.clone(); }
+    if out.audio_langs.is_empty() { out.audio_langs = full.audio_langs.clone(); }
+    if out.sub_langs.is_empty() { out.sub_langs = full.sub_langs.clone(); }
+    if full.ratings.len() > out.ratings.len() { out.ratings = full.ratings.clone(); }
+    // `full` is the item's own metadata record: its array, sparse or
+    // not, is the whole answer.
+    out.ratings_fetched = true;
+    out
+}
+
+/// The episode that speaks for a show/season card: a show's next-to-watch
+/// (the `OnDeck` on its background metadata read, passed in as `own`
+/// when the caller already fetched it for the show's own scores), else
+/// its first season's first episode; a season's first episode. `None`
+/// on any failure — the card simply keeps no format badges.
+fn representative_episode(
+    c: &plx_plex::plex::Client, kind: c_int, rk: &str,
+    own: Option<plx_plex::plex::Metadata>,
+) -> Option<plx_plex::plex::Metadata> {
+    if kind == KIND_SHOW {
+        let own = own.or_else(|| c.metadata_background(rk));
+        if let Some(ep) = own.and_then(|m| m.on_deck).and_then(|hub| hub.metadata) {
+            return Some(*ep);
+        }
+        let season = c.children_paged(rk, 0, 1)?
+            .metadata.into_iter().next()?;
+        return c.children_paged(&season.rating_key, 0, 1)?
+            .metadata.into_iter().next();
+    }
+    c.children_paged(rk, 0, 1)?.metadata.into_iter().next()
+}
+
+/// **Format/language/score badges for Home cards** (owner, 2026-12-15):
+/// TV Shows and Recently Added TV rows hold containers, which carry no
+/// `Media`; hub listings strip `Stream[]`, so movie/episode cards can
+/// carry format facts yet no ENG/VIE language badges (Spider-Man in
+/// Continue Watching); and they strip `Rating[]`, so poster pills miss
+/// providers Detail shows (the RT tomato behind an IMDb/TMDB flat
+/// pair). Each unique card that lacks facts is enriched — containers
+/// from their representative episode plus their own record's scores,
+/// movies/episodes from their own background metadata record (sidecar
+/// subtitles included) — fetched beside the hubs in a few lanes,
+/// deduped and capped; failures leave the card as it was and never
+/// fail Home. Continue Watching cards are considered first: that row
+/// heads Home.
+fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBuild) {
+    // (rk, kind, wants episode format facts, wants own-record facts, parent show rk)
+    let mut wanted: Vec<(String, c_int, bool, bool, String)> = Vec::new();
+    let consider = |item: &PmsMovie, wanted: &mut Vec<(String, c_int, bool, bool, String)>| {
+        let container = matches!(item.kind, KIND_SHOW | KIND_SEASON) && !item.rk.is_empty();
+        let episode_facts = container && item.vcodec.is_empty();
+        let own_facts = needs_language_enrich(item) || needs_rating_enrich(item)
+            || needs_format_enrich(item) || needs_summary_enrich(item);
+        if (episode_facts || own_facts)
+            && !wanted.iter().any(|(rk, ..)| rk == &item.rk)
+        {
+            wanted.push((item.rk.clone(), item.kind, episode_facts, own_facts, item.show_rk.clone()));
+        }
+    };
+    for item in &build.cw { consider(&item.m, &mut wanted); }
+    // The deck lane holds the cards Home actually draws: the lookahead
+    // past the preview, a reloaded lane and deck-page reads all arrive
+    // as bare listing rows that never passed through `build.cw`.
+    for item in &build.lane.rows { consider(&item.m, &mut wanted); }
+    // Round-robin by column across shelves: row-by-row order let the
+    // cap below be spent on the top rows, leaving lower rows (Recently
+    // Added TV) bare of description/tech badges. Every row's first
+    // cards are considered before any row's last.
+    for col in 0..MAX_SHELF_ITEMS {
+        for shelf in &build.shelves {
+            if let Some(item) = shelf.items.get(col) { consider(item, &mut wanted); }
+        }
+    }
+    if wanted.is_empty() { return; }
+    // Every Home row, not just the first ones: a 96 cap left lower
+    // rows (Santa's Nice List) bare once the rows above filled it.
+    wanted.truncate(384);
+    let facts: std::collections::HashMap<String, PmsMovie> = std::thread::scope(|scope| {
+        let lanes: Vec<_> = wanted.chunks(8).map(|chunk| {
+            let chunk: Vec<(String, c_int, bool, bool, String)> = chunk.to_vec();
+            plx_base::task::beside(scope, "hubs-card-facts", move || {
+                chunk.iter().filter_map(|(rk, kind, episode_facts, own_facts, show_rk)| {
+                    if matches!(*kind, KIND_SHOW | KIND_SEASON) {
+                        let own = own_facts.then(|| c.metadata_background(rk)).flatten();
+                        let ratings = own.as_ref()
+                            .map(|m| crate::metadata::ratings_array(m))
+                            .unwrap_or_default();
+                        let mut ratings = ratings;
+                        let mut own_summary = own.as_ref()
+                            .map(|m| m.summary.clone()).unwrap_or_default();
+                        // A season's own record often carries no summary
+                        // (or scores) at all — the header stood at
+                        // "Season 1" alone. The parent show's are the
+                        // description the viewer needs.
+                        if *kind == KIND_SEASON && !show_rk.is_empty()
+                            && (own_summary.trim().is_empty() || ratings.is_empty())
+                        {
+                            if let Some(show) = c.metadata_background(show_rk) {
+                                if own_summary.trim().is_empty() {
+                                    own_summary = show.summary.clone();
+                                }
+                                if ratings.is_empty() {
+                                    ratings = crate::metadata::ratings_array(&show);
+                                }
+                            }
+                        }
+                        let episode = episode_facts
+                            .then(|| representative_episode(c, *kind, rk, own))
+                            .flatten();
+                        if episode.is_none() && ratings.is_empty() && own_summary.trim().is_empty() { return None; }
+                        let mut facts = episode
+                            .map(|ep| parse_item(&ep, sid))
+                            .unwrap_or_default();
+                        // The container's own scores, never the episode's.
+                        facts.ratings = ratings;
+                        facts.summary = own_summary;
+                        Some((rk.clone(), facts))
+                    } else {
+                        c.metadata_background(rk)
+                            .map(|record| (rk.clone(), parse_item(&record, sid)))
+                    }
+                }).collect::<Vec<_>>()
+            })
+        }).collect();
+        lanes.into_iter().flat_map(|lane| lane.finish()).collect()
+    });
+    if facts.is_empty() { return; }
+    let apply = |item: &Arc<PmsMovie>| -> Option<Arc<PmsMovie>> {
+        facts.get(&item.rk).map(|full| Arc::new(
+            if matches!(item.kind, KIND_SHOW | KIND_SEASON) {
+                with_episode_facts(item, full)
+            } else {
+                with_language_facts(item, full)
+            }))
+    };
+    for item in &mut build.cw {
+        if let Some(enriched) = apply(&item.m) { item.m = enriched; }
+    }
+    for item in &mut build.lane.rows {
+        if let Some(enriched) = apply(&item.m) { item.m = enriched; }
+    }
+    for shelf in &mut build.shelves {
+        for item in &mut shelf.items {
+            if let Some(enriched) = apply(item) { *item = enriched; }
+        }
+    }
+}
+
+fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)], sorts: &[(i64, String)]) -> Option<SourceBuild> {
+    let (build, cw, vietnam, library_rows) = std::thread::scope(|s| {
         let cw = plx_base::task::beside(s, "hubs-deck", move || c.continue_watching(HUB_FETCH_COUNT));
+        let vietnam = plx_base::task::beside(s, "hubs-vietnam", move || fetch_vietnamese(c, sid));
+        let library_rows = plx_base::task::beside(s, "hubs-library-rows", move || fetch_library_rows(c, sid, sorts));
         let build = project_hubs(sid, held, |req| match req {
             Some(req) => c.home_hubs_page(HUB_FETCH_COUNT, req),
             None => c.home_hubs(HUB_FETCH_COUNT),
         });
-        (build, cw.finish())
+        (build, cw.finish(), vietnam.finish(), library_rows.finish())
     });
     // The Continue Watching shelf comes from the DEDICATED hub (see `project`). Its failure fails
     // THIS SOURCE (`?`) — nothing of it commits and it retries on its own backoff. Losing the most
     // important shelf to a transient error would be worse than briefly showing the previous one.
     let (mut build, cw) = (build?, cw?);
     project_deck(&mut build, &cw, sid);
+    // First among the source's shelves: the deck merges ahead of every shelf, so these rows
+    // stand right after Continue Watching — Movies, then Vietnamese, then TV Shows — before
+    // Recently Added.
+    let (movies, shows) = library_rows;
+    for shelf in [shows, vietnam, movies].into_iter().flatten() {
+        build.shelves.insert(0, shelf);
+    }
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
+    enrich_cards(c, sid, &mut build);
     Some(build)
 }
 
@@ -2692,8 +3161,10 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
     if !new_cat.is_empty() {
         new_hubs.push(HubRow {
             // the hub id the rest of the module matches on (hero-pool eligibility,
-            // `hub_is_continue`), rather than the dedicated hub's own "continueWatching"
-            title: plx_os::i18n::msg::browse_home_continue_watching().to_string(),
+            // `hub_is_continue`), rather than the dedicated hub's own "continueWatching".
+            // The heading is the owner's Vietnamese, like "Phim Việt Nam" (2026-12-15):
+            // the row stands first on Home with its title showing.
+            title: "Tiếp tục xem".to_string(),
             hub_id: "home.continue".to_string(),
             key: String::new(),
             source: String::new(),
@@ -2973,6 +3444,7 @@ impl Src {
                 })),
             held: self.last.as_ref().map_or_else(Vec::new, |build| build.shelves.iter()
                 .filter(|shelf| !shelf.released()).map(|shelf| (shelf.hub_id.clone(), shelf.key.clone())).collect()),
+            sorts: Vec::new(),
             windows: self.last.as_ref().map_or_else(Vec::new, |build| build.shelves.iter()
                 .filter(|shelf| pages(&shelf.key) && !shelf.released()
                     && (shelf.offset > 0 || shelf.end > HUB_FETCH_COUNT as usize))
@@ -3110,6 +3582,9 @@ pub struct HubRequest {
     /// Every row that holds its cards now (`hub id, key`): a refresh keeps those cards and reads the
     /// others as descriptors.
     held: Vec<(String, String)>,
+    /// This source's libraries' current catalog sorts (section key to PMS sort term), captured
+    /// at the step from the directory: Home's Movies / TV Shows rows follow them.
+    sorts: Vec<(i64, String)>,
     window: Option<Shelf>,
     /// The Continue Watching lane this source holds once the deck is placed on it, and the sections
     /// the user hid: a deck page reads from it, a refresh reloads it at its own offsets.
@@ -3150,15 +3625,25 @@ impl HubRequest {
                     deck::read_ahead(self.sid, &mut lane, deck::PAGE, &hidden, list)
                 };
                 read.ok()?;
-                Some(SourceBuild { lane, ..SourceBuild::default() })
+                let mut build = SourceBuild { lane, ..SourceBuild::default() };
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
             }
-            Some(page) if self.window.as_ref().is_some_and(|window| page.reload && !window.row.kept.is_empty()) =>
-                fetch_kept(self.sid, page, self.window.as_ref()?, &mut |keys| many_items(client, keys)),
-            Some(page) => fetch_row(self.sid, page, self.window.as_ref(), 0,
-                |start, size| client.hub_items_paged(&page.key, start as i64, size as i64),
-                |keys| many_items(client, keys)),
+            Some(page) if self.window.as_ref().is_some_and(|window| page.reload && !window.row.kept.is_empty()) => {
+                let mut build = fetch_kept(self.sid, page, self.window.as_ref()?,
+                    &mut |keys| many_items(client, keys))?;
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
+            }
+            Some(page) => {
+                let mut build = fetch_row(self.sid, page, self.window.as_ref(), 0,
+                    |start, size| client.hub_items_paged(&page.key, start as i64, size as i64),
+                    |keys| many_items(client, keys))?;
+                enrich_cards(client, self.sid, &mut build);
+                Some(build)
+            }
             None => {
-                let mut build = fetch_source(client, self.sid, &self.held)?;
+                let mut build = fetch_source(client, self.sid, &self.held, &self.sorts)?;
                 if let Some((old, hidden)) = &self.lane {
                     // A deck that has moved stays where it is: the lane is read again at its own
                     // offsets, which also brings the progress of its cards up to date.
@@ -3182,6 +3667,11 @@ impl HubRequest {
                         .and_then(|page| page.shelves.into_iter().next()) else { continue };
                     if !refreshed.items.is_empty() { adopt_window(shelf, refreshed, old); }
                 }
+                // The reloaded lane / adopted windows above are bare
+                // listing rows again; enrich what they brought in.
+                // Cards fetch_source already enriched carry
+                // `ratings_fetched`, so they are not refetched.
+                enrich_cards(client, self.sid, &mut build);
                 Some(build)
             },
         }
@@ -3336,6 +3826,8 @@ struct BrowseScope<'a> {
     /// server order (and always for a fixture), which leaves Home exactly as it was.
     order: HomeOrder<&'a [HomeOrderEntry]>,
     live_tv_pinned: bool,
+    /// Each section's current catalog sort term ([`crate::browse::view::DirectoryView::section_sorts`]).
+    sorts: &'a [(ServerId, i64, String)],
     /// Borrowed from the host's one buffer ([`BrowseScope::retained`]), so an idle per-frame step
     /// allocates nothing for it; a standalone fixture owns the keys it read.
     clients: std::borrow::Cow<'a, ClientKeys>,
@@ -3346,7 +3838,7 @@ impl<'a> BrowseScope<'a> {
     /// code only: a production step is handed them ([`BrowseScope::retained`]).
     #[cfg(any(test, feature = "test-support"))]
     fn standalone() -> Self {
-        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, live_tv_pinned: true, clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
+        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, live_tv_pinned: true, sorts: &[], clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
     }
 
     fn retained(directory: crate::stores::browse::DirectoryView<'a>, clients: &'a ClientKeys) -> Self {
@@ -3356,6 +3848,7 @@ impl<'a> BrowseScope<'a> {
             verdicts: directory.source_verdicts(),
             order: directory.home_order(),
             live_tv_pinned: directory.live_tv_pinned(),
+            sorts: directory.section_sorts(),
             clients: std::borrow::Cow::Borrowed(clients),
         }
     }
@@ -3741,6 +4234,9 @@ fn kick_with(gen: u32, adapter: &PmsAdapter, s: &mut Src, scope: &BrowseScope, l
     };
     let Some(mut request) = s.begin_request(key, gen,
         || adapter.next_request.fetch_add(1, Ordering::Relaxed)) else { return None };
+    request.sorts = scope.sorts.iter()
+        .filter(|(sid, _, _)| *sid == request.sid)
+        .map(|(_, section, sort)| (*section, sort.clone())).collect();
     for (window, _, _) in &mut request.windows { window.hidden = hidden_sections(scope, request.sid); }
     if let Some((_, hidden)) = &mut request.lane { *hidden = hidden_sections(scope, request.sid); }
     plx_base::eventlog::log(&format!("hubs: source {} fetching (off-thread)", request.sid.raw()));
@@ -5113,6 +5609,129 @@ mod caption_fact_tests {
     fn a_show_carries_its_season_and_episode_counts() {
         let m = row(r#"{"type":"show","title":"S","childCount":3,"leafCount":30,"viewedLeafCount":12}"#);
         assert_eq!((m.child_count, m.leaf_count, m.viewed_leaf_count), (3, Some(30), Some(12)));
+    }
+
+    #[test]
+    fn episode_facts_badge_their_show_without_renaming_it() {
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S","childCount":2}"#);
+        let ep = row(r#"{"type":"episode","ratingKey":"10","title":"E1",
+            "Media":[{"videoResolution":"1080","videoCodec":"h264","audioCodec":"aac",
+            "audioChannels":2,"Part":[{"file":"/tv/S/S01E01.mkv",
+            "Stream":[{"streamType":2,"languageCode":"vie"}]}]}]}"#);
+        let out = with_episode_facts(&show, &ep);
+        assert_eq!((out.kind, out.rk.as_str(), out.title.as_str()), (KIND_SHOW, "9", "S"));
+        assert_eq!(out.video_resolution.as_deref(), Some("1080"));
+        assert_eq!((out.vcodec.as_str(), out.audio_channels), ("h264", Some(2)));
+        assert_eq!(out.audio_langs, ["vie"]);
+    }
+
+    #[test]
+    fn a_movie_without_stream_languages_is_enriched_from_its_metadata() {
+        // Hub listings strip Stream[]: format facts arrive, languages do not.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Media":[{"videoResolution":"4k","videoCodec":"hevc","audioChannels":6,
+            "Part":[{"file":"/movies/spider.mkv"}]}]}"#);
+        assert!(needs_language_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Media":[{"videoResolution":"4k","Part":[{"file":"/movies/spider.mkv",
+            "Stream":[{"streamType":2,"languageCode":"eng"},
+                      {"streamType":3,"languageCode":"vie","codec":"srt","key":"/library/streams/9"},
+                      {"streamType":3,"languageTag":"en-US","codec":"srt","key":"/library/streams/10"}]}]}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.sub_langs, ["vie", "eng"]);
+        assert_eq!(out.audio_langs, ["eng"]);
+        assert_eq!((out.rk.as_str(), out.vcodec.as_str()), ("42", "hevc"));
+        // A card that already carries languages is not refetched.
+        assert!(!needs_language_enrich(&out));
+        // Containers keep their own representative-episode path.
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S"}"#);
+        assert!(!needs_language_enrich(&show));
+    }
+
+    #[test]
+    fn rating_array_enriches_a_card_whose_listing_only_carried_the_flat_pair() {
+        // Hub listing: flat IMDb/TMDB pair, no Rating[] — the tomato
+        // Detail shows is missing from the poster until enrich.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "rating":7.9,"ratingImage":"imdb://image.rating",
+            "audienceRating":8.5,"audienceRatingImage":"themoviedb://image.rating"}"#);
+        assert!(card.ratings.is_empty() && needs_rating_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[
+              {"image":"imdb://image.rating","value":7.9,"type":"audience"},
+              {"image":"rottentomatoes://image.rating.ripe","value":9.0,"type":"critic"},
+              {"image":"rottentomatoes://image.rating.upright","value":9.7,"type":"audience"},
+              {"image":"themoviedb://image.rating","value":8.5,"type":"audience"}]}"#);
+        assert_eq!(full.ratings.len(), 4);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.ratings.len(), 4);
+        assert!(!needs_rating_enrich(&out), "enriched card is not refetched");
+        // A show takes its OWN scores, never its representative episode's.
+        let show = row(r#"{"type":"show","ratingKey":"9","title":"S"}"#);
+        assert!(needs_rating_enrich(&show));
+        let mut facts = row(r#"{"type":"episode","ratingKey":"10","title":"E1",
+            "Media":[{"videoResolution":"1080","videoCodec":"h264",
+            "Part":[{"file":"/tv/S/S01E01.mkv"}]}],
+            "Rating":[{"image":"imdb://image.rating","value":6.0,"type":"audience"}]}"#);
+        facts.ratings = full.ratings.clone();
+        let out = with_episode_facts(&show, &facts);
+        assert_eq!(out.ratings.len(), 4, "the show record's scores");
+        assert_eq!(out.vcodec, "h264", "episode format facts still land");
+    }
+
+    #[test]
+    fn a_truncated_rating_array_still_enriches_to_the_full_one() {
+        // A Continue Watching row can carry a partial Rating[] — IMDb
+        // alone — while Detail shows four providers. Non-empty must
+        // not read as complete.
+        let card = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[{"image":"imdb://image.rating","value":7.9,"type":"audience"}]}"#);
+        assert_eq!(card.ratings.len(), 1);
+        assert!(needs_rating_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"42","title":"Spider-Man",
+            "Rating":[
+              {"image":"imdb://image.rating","value":7.9,"type":"audience"},
+              {"image":"rottentomatoes://image.rating.ripe","value":9.0,"type":"critic"},
+              {"image":"rottentomatoes://image.rating.upright","value":9.7,"type":"audience"},
+              {"image":"themoviedb://image.rating","value":8.5,"type":"audience"}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.ratings.len(), 4, "audience m and tomato land beside IMDb");
+        assert!(!needs_rating_enrich(&out));
+        // A genuinely sparse record is the whole answer, not refetched.
+        let sparse = with_language_facts(&card, &card);
+        assert_eq!(sparse.ratings.len(), 1);
+        assert!(!needs_rating_enrich(&sparse));
+    }
+
+    #[test]
+    fn a_card_without_media_facts_enriches_its_format_badges() {
+        // A curated hub row strips Media entirely: no 4K/codec/audio.
+        let card = row(r#"{"type":"movie","ratingKey":"7","title":"Harry Potter"}"#);
+        assert!(needs_format_enrich(&card));
+        let full = row(r#"{"type":"movie","ratingKey":"7","title":"Harry Potter",
+            "Media":[{"videoResolution":"4k","videoCodec":"hevc","audioCodec":"eac3",
+            "audioChannels":6,"Part":[{"file":"/movies/hp.bluray.mkv",
+            "Stream":[{"streamType":2,"languageCode":"eng"},
+                      {"streamType":3,"languageCode":"vie"}]}]}]}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.video_resolution.as_deref(), Some("4k"));
+        assert_eq!((out.vcodec.as_str(), out.audio_channels), ("hevc", Some(6)));
+        assert!(out.bluray);
+        assert_eq!(out.sub_langs, ["vie"]);
+        assert!(!needs_format_enrich(&out));
+    }
+
+    #[test]
+    fn an_episode_without_a_summary_enriches_it_from_its_record() {
+        let card = row(r#"{"type":"episode","ratingKey":"204","title":"Tập 204",
+            "grandparentTitle":"Phàm Nhân","parentIndex":1,"index":204}"#);
+        assert!(needs_summary_enrich(&card));
+        let full = row(r#"{"type":"episode","ratingKey":"204","title":"Tập 204",
+            "summary":"Hàn Lập đối đầu cường địch.","originallyAvailableAt":"2026-12-12"}"#);
+        let out = with_language_facts(&card, &full);
+        assert_eq!(out.summary, "Hàn Lập đối đầu cường địch.");
+        assert_eq!(out.aired, "2026-12-12");
+        assert!(!needs_summary_enrich(&out));
     }
 
     #[test]

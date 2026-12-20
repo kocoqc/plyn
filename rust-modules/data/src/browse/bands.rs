@@ -219,7 +219,7 @@ impl BandFamily {
                     _ => None,
                 };
             }
-            LibraryType::Seasons | LibraryType::Collections => return None,
+            LibraryType::Seasons | LibraryType::Collections | LibraryType::Folders => return None,
         }
         match key {
             "rating" => Some(Self::Rating),

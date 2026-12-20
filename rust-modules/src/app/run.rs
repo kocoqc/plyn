@@ -178,6 +178,27 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
         self.clock_notice.poll();
         self.server_security_notice.poll(fr.now, matches!(app.route(), AppArg::Player));
+        // A landed library scan owes Home a refetch (and one more, delayed, for
+        // the items PMS finishes scanning after the first read). The poll reads
+        // `clock::now()`, NOT `fr.now`: pump runs before results stamps the
+        // frame, so `fr.now` is still 0 here — polling with it set every notice
+        // expiry to NOTICE_MS after boot, the draw read it as long expired, and
+        // on the owner's set "Đang quét" flashed for one frame while
+        // "Đã quét xong" never appeared (2026-12-21). A notice change also
+        // damages the surface, or a settled screen would never present it.
+        let scan_poll = app.runtime.bridge(&mut app.bridge).poll_library_scan(clock::now());
+        if scan_poll.notice_changed {
+            app.pages.present.note_in_scope(plx_machine::present::Scope::Surface,
+                plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle));
+        }
+        if scan_poll.refetch_owed {
+            super::bridge::execute_endpoint_outcomes(
+                &mut app.pages,
+                app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
+            );
+            app.runtime.bridge(&mut app.bridge).browse_run(plx_data::stores::browse::BrowseCmd::HubsInvalidateAll);
+            log("home: hubs refresh queued after library scan");
+        }
         // What the hold hint has taught since last frame, written once to the install's session.
         let mut command = None;
         self.hint_taught.poll(app.runtime.auth_read().0.scope.0, &mut app.pages.input.hold_hint,
@@ -282,7 +303,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             adapters, menu_play_await,
             playback: &mut super::playback::LivePlaybackResources,
             repause_at, refresh_hubs, ptr,
-            rec, boot_initial, theme_music };
+            rec, boot_initial, theme_music, running };
         let (_word, tree_report) = if let Some(results) = supplied {
             let mut stores = std::collections::BTreeSet::new();
             for (address, _) in &results {
@@ -622,7 +643,7 @@ fn publish_resources(app: &mut App, fr: &mut Frame) {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             fr.now, &mut report);
         fr.underlay_moving |= report.underlay_moving;
     }
@@ -831,6 +852,9 @@ fn hud_model(
         sub_size: plx_media::route::subtitle_size(),
         sub_position: plx_media::route::subtitle_position(),
         sub_tone: plx_media::player::subtitle_tone(),
+        sub_outline_tone: plx_media::route::subtitle_outline_tone(),
+        sub_outline_width: plx_media::route::subtitle_outline_width(),
+        sub_force_bottom: plx_media::route::subtitle_force_bottom().is_on(),
         sub_sel: plx_media::player::desired_sub_idx(),
         controls: plx_appkit::player_hud::Controls::now(ps),
         chapters: !is_live && plx_appkit::chapters_panel::has_chapters(meta),
@@ -3560,8 +3584,16 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             }
             // `ps` is threaded rather than read from a global (lane D's lab gate: `player::diag`
             // has taken a `&PlaybackSession` since phase 9, and `lab::request_upload` with it).
+            plx_screens::registry::LoopReq::ExitApp => {
+                *resources.running = false;
+            }
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {
                 crate::lab::request_upload("menu", &resources.player.session, &resources.adapters.player);
+            }
+            // The strip's scan mark: the bridge owns the worker and the toast;
+            // the refetch it owes is polled in the frame pump below.
+            plx_screens::registry::LoopReq::ScanLibraries => {
+                bridge.start_library_scan();
             }
         }
         AppCommandOutcome::Completed
@@ -4233,6 +4265,10 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                                                      // The lab upload read-out, over everything, on every route — including the
                                                      // player, where the two branches above diverge and this one must not.
                     crate::lab::draw(lab_toast, diagnostics.frame_if_shown());
+                    // The library-scan notice, in-app (the TV's own toast never showed).
+                    if let Some(message) = bridge.library_scan_notice(fr.now) {
+                        super::library_scan::draw_notice(message);
+                    }
                     #[cfg(feature = "threadcheck")]
                     plx_ui::runtime_warning::draw(boot_initial.is_some());
                 });
@@ -7883,7 +7919,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     /// **More mounts with the rows its package folds, and a row that opens something closes More first.** The app
     /// seeds the mount from the player page's compiled package and this frame's predicates
-    /// (`seed_menu_anchor`): classic's More lists no folded row, and a package that places only `open_more` lists
+    /// (`seed_menu_anchor`): classic's More lists its one folded row (Info), and a package that places only `open_more` lists
     /// the commands the playing item can use (here an item with no neighbours, chapters or page: the track menu and
     /// From Beginning). OK on the track-menu row dismisses More and presents the track menu on its Subtitles tab,
     /// through the same performer a placed Subtitles disc reaches; the next More is mounted without them.
@@ -7914,12 +7950,13 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 frame(app, later);
             }
         };
-        // classic folds nothing
+        // classic folds only Info
         let mut app = self::app();
         super::super::bridge::nav_push(&mut app.pages, AppArg::Player);
         frame(&mut app, 16);
         open_more(&mut app, 100);
-        assert_eq!(hud_keys(&mut app), Vec::<u32>::new(), "classic's More lists no folded row");
+        let info = Action::Hud(HudCommand::ToggleSection(plx_appkit::player_hud::command::Section::Info));
+        assert_eq!(hud_keys(&mut app), vec![info.key().0], "classic's More lists the Info row");
 
         // a package that places only `open_more`
         let minimal = plx_appkit::player_hud::loaded::load(
@@ -8356,7 +8393,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             32, &mut report);
         assert_eq!(app.pages.frame_index(), turn, "continuation is not another frame");
         assert!(report.steps_post <= plx_ui::dispatch::MAX_STEPS_POST);
@@ -8430,7 +8467,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         playback: &mut super::playback::LivePlaybackResources,
                         repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                         ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                        theme_music: &mut app.theme_music },
+                        theme_music: &mut app.theme_music, running: &mut app.running },
                     now, &mut report, &mut passive);
                 assert_eq!((passive.ticks, passive.focus, passive.states, passive.presents, passive.done), (1,1,1,1,1),
                     "the passive caller survives owned recording and the POST continuation");
@@ -8586,7 +8623,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
-                theme_music: &mut app.theme_music },
+                theme_music: &mut app.theme_music, running: &mut app.running },
             32, &mut report);
         assert_eq!(report.steps_post, plx_ui::dispatch::MAX_STEPS_POST);
         assert_eq!(super::super::bridge::player(&app.pages).unwrap().hud.until,

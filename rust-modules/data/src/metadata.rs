@@ -1390,13 +1390,70 @@ pub struct Chapter {
 /// Parse an item's `Chapter[]` into the app's model — the ONE `plex::Chapter` → [`Chapter`] mapping,
 /// shared by the detail parse and the playing-item store (which must agree: the Chapters strip seeks
 /// with these offsets, so two mappings is two chances to disagree about which item they describe).
+/// Repair a chapter title whose UTF-8 bytes were decoded as Windows-1252
+/// somewhere upstream (file chapter tags are the usual source: PMS passes
+/// the tag through, so 片头 arrives as "ç‰‡å¤´" and draws garbled). Only
+/// rewrites when the title encodes back to bytes that are valid UTF-8 and
+/// the result actually shrinks — a genuine Latin-1 title like "Café" (bytes
+/// not valid UTF-8) and plain ASCII pass through untouched.
+fn repair_mojibake(title: &str) -> String {
+    if title.is_ascii() {
+        return title.to_owned();
+    }
+    // The bytes were read as Windows-1252, not plain Latin-1: UTF-8 for
+    // 片头 (E7 89 87 E5 A4 B4) arrives as "ç‰‡å¤´", where ‰/‡ are the
+    // cp1252 glyphs for 0x89/0x87 and sit above U+00FF — a Latin-1-only
+    // guard (`c < 256`) skipped exactly the owner's titles (2026-12-21,
+    // chapters at 0:00/0:01/2:21/18:04/19:32 still garbled after the first
+    // repair). Encode back through cp1252 to recover the original bytes;
+    // a title with any character cp1252 cannot hold (correct Chinese,
+    // correct Vietnamese) is not mojibake of this shape and stays.
+    // Byte-for-char below U+0100 (plain Latin-1 mojibake, control chars
+    // included — encoding_rs's WHATWG encoder refuses those), plus the
+    // cp1252 punctuation glyphs for 0x80..=0x9F. Anything else (correct
+    // Chinese, correct Vietnamese) is not mojibake of this shape.
+    fn byte_of(c: char) -> Option<u8> {
+        Some(match c {
+            '\u{20ac}' => 0x80, '\u{201a}' => 0x82, '\u{192}' => 0x83,
+            '\u{201e}' => 0x84, '\u{2026}' => 0x85, '\u{2020}' => 0x86,
+            '\u{2021}' => 0x87, '\u{2c6}' => 0x88, '\u{2030}' => 0x89,
+            '\u{160}' => 0x8a, '\u{2039}' => 0x8b, '\u{152}' => 0x8c,
+            '\u{17d}' => 0x8e, '\u{2018}' => 0x91, '\u{2019}' => 0x92,
+            '\u{201c}' => 0x93, '\u{201d}' => 0x94, '\u{2022}' => 0x95,
+            '\u{2013}' => 0x96, '\u{2014}' => 0x97, '\u{2dc}' => 0x98,
+            '\u{2122}' => 0x99, '\u{161}' => 0x9a, '\u{203a}' => 0x9b,
+            '\u{153}' => 0x9c, '\u{17e}' => 0x9e, '\u{178}' => 0x9f,
+            c if (c as u32) < 256 => c as u8,
+            _ => return None,
+        })
+    }
+    let Some(bytes) = title.chars().map(byte_of).collect::<Option<Vec<u8>>>() else {
+        return title.to_owned();
+    };
+    let bytes: &[u8] = &bytes;
+    if let Ok(fixed) = std::str::from_utf8(bytes) {
+        if fixed.chars().count() < title.chars().count() {
+            return fixed.to_owned();
+        }
+    }
+    // Chinese chapter tags are usually GBK bytes read as Latin-1 (Vietnamese
+    // UTF-8 titles arrive fine, which is how this was told apart). Decode GBK
+    // only when it is clean: no replacement chars and it actually shrinks.
+    let (fixed, _, had_errors) = encoding_rs::GBK.decode(bytes);
+    if !had_errors && fixed.chars().count() < title.chars().count()
+        && fixed.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return fixed.into_owned();
+    }
+    title.to_owned()
+}
+
 fn convert_chapters(chapters: &[plx_plex::plex::Chapter]) -> Vec<Chapter> {
     chapters
         .iter()
         .map(|c| Chapter {
             index: c.index,
             start_ms: c.start_time_offset,
-            title: c.tag.clone(),
+            title: repair_mojibake(&c.tag),
             thumb: c.thumb.clone(),
         })
         .collect()
@@ -1633,7 +1690,7 @@ impl RatingArt {
 /// One review score to badge on the detail hero: the artwork the server named, the score as PMS
 /// normalises it (0–10 for every provider — a 91% tomato arrives as 9.1), and whether PMS filed it
 /// as a critic or an audience score.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Rating {
     pub art: RatingArt,
@@ -1655,6 +1712,14 @@ pub struct Rating {
 ///
 /// Rows whose artwork cannot be attributed are dropped, as are non-positive scores: PMS omits a
 /// score it does not have, and `de_f64` defaults that to 0.0, so "0.0" means absent, not zero.
+/// The full `Rating[]` array only — empty when the response carried
+/// just the flat pair, so a Home card can tell it still needs enriching
+/// from its own metadata record (hub listings strip the array, losing
+/// e.g. the Rotten Tomatoes tomato behind an IMDb/TMDB flat pair).
+pub(crate) fn ratings_array(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
+    if it.ratings.is_empty() { Vec::new() } else { convert_ratings(it) }
+}
+
 fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
     let mut out: Vec<Rating> = if !it.ratings.is_empty() {
         it.ratings
@@ -7485,6 +7550,26 @@ mod alt_runtime_tests {
             assert_eq!(c.len(), 1);
             assert_eq!(c[0].dur_ms, 0, "{kind}: the container's duration is no file's runtime");
         }
+    }
+
+    #[test]
+    fn a_double_encoded_chapter_title_is_repaired() {
+        // "Mở Đầu" with its UTF-8 bytes read as Latin-1, as PMS passes file tags through.
+        let garbled: String = "Mở Đầu".bytes().map(|b| b as char).collect();
+        assert_eq!(repair_mojibake(&garbled), "Mở Đầu");
+        assert_eq!(repair_mojibake("Opening"), "Opening");
+        assert_eq!(repair_mojibake("Café"), "Café", "genuine Latin-1 stays");
+        assert_eq!(repair_mojibake("Mở Đầu"), "Mở Đầu", "already correct stays");
+        // Chinese GBK bytes read as Latin-1.
+        let (gbk, _, _) = encoding_rs::GBK.encode("第一章");
+        let garbled: String = gbk.iter().map(|b| *b as char).collect();
+        assert_eq!(repair_mojibake(&garbled), "第一章");
+        assert_eq!(repair_mojibake("第一章"), "第一章", "correct Chinese stays");
+        // The owner's actual titles (2026-12-21): Chinese UTF-8 read as
+        // Windows-1252 — ‰/‡ are above U+00FF, so a Latin-1 guard missed them.
+        assert_eq!(repair_mojibake("æ\u{ad}£ç‰‡"), "正片");
+        assert_eq!(repair_mojibake("ç‰‡å¤´"), "片头");
+        assert_eq!(repair_mojibake("ç‰‡å°¾"), "片尾");
     }
 
     #[test]

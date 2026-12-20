@@ -21,9 +21,9 @@ list (Font, Color, Scene, Aspect) forward; the sample follows at once. The focus
 around its value, the one toward the end of a range dimmed.
 **Position** is the gap between the caption's last line and the screen's bottom edge, 10 to 420 px in
 10 px steps (the named Low, Middle and High are 100, 260 and 420); **Size** is the caption's px size,
-18 to 72 px in 2 px steps (the named Small to Huge are 28, 36, 45, 54 and 65 px); **Font** is Inter (the
-default), the television's own LG Display, or Arimo, a free font shipped with the app
-(`THIRD-PARTY-NOTICES.md` 2.3). A font that lacks the letters of the account's subtitle language says so
+18 to 72 px in 2 px steps (the named Small to Huge are 28, 36, 45, 54 and 65 px); **Font** is Be Vietnam Pro (the
+default), the television's own LG Display, Roboto, Montserrat or Nunito, free fonts shipped
+with the app (`THIRD-PARTY-NOTICES.md` 2.3). A font that lacks the letters of the account's subtitle language says so
 in a note under the Font row ("No Arabic letters, shown in Noto"): the player draws those letters in the
 bundled Noto faces (`docs/ass-subtitles.md`). What LG Display draws is read from the set's own font file at
 boot, so a set sold with other letters in it is judged by its own file; when the file cannot be read nothing

@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
 use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref, SubtitleFontPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
-use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
+use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitleFont, SubtitleForceBottom, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use plx_ui::frame::Budget;
 use plx_machine::machine::{Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId,
@@ -112,7 +112,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(SubtitleFont), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), RemoteControl(RemoteControl), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleFont(SubtitleFont), SubtitleTone(SubtitleTone), SubtitleOutlineTone(SubtitleOutlineTone), SubtitleOutlineWidth(SubtitleOutlineWidth), SubtitleForceBottom(SubtitleForceBottom), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -283,6 +283,9 @@ impl Txn {
             Value::SubtitlePosition(position) => PreferenceCmd::Choose(Choice::SubtitlePosition(position), reply),
             Value::SubtitleTone(tone) => PreferenceCmd::Choose(Choice::SubtitleTone(tone), reply),
             Value::SubtitleFont(font) => PreferenceCmd::Choose(Choice::SubtitleFont(font), reply),
+            Value::SubtitleOutlineTone(tone) => PreferenceCmd::Choose(Choice::SubtitleOutlineTone(tone), reply),
+            Value::SubtitleOutlineWidth(width) => PreferenceCmd::Choose(Choice::SubtitleOutlineWidth(width), reply),
+            Value::SubtitleForceBottom(force) => PreferenceCmd::Choose(Choice::SubtitleForceBottom(force), reply),
             Value::HdrOverlay(brightness) => PreferenceCmd::Choose(Choice::HdrOverlayBrightness(brightness), reply),
             Value::NextEpisode(mode) => PreferenceCmd::Choose(Choice::NextEpisode(mode), reply),
             Value::DeckPress(mode) => PreferenceCmd::Choose(Choice::DeckPress(mode), reply),
@@ -638,15 +641,18 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
     }
 }
 /// `PickerKind`'s picker options.
-fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
+fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>, hdr: HdrOverlayBrightness) -> Vec<(String, Value)> {
     match field {
         PickerKind::IntroSkip | PickerKind::CreditsSkip => unreachable!("marker options require a frame publication"),
         PickerKind::Quality => plx_media::route::available_quality_ladder().iter()
             .map(|q| (q.label().into(), Value::Quality(*q))).collect(),
         PickerKind::DirectPlay => [DirectPlayMode::Auto, DirectPlayMode::Forced, DirectPlayMode::Disabled]
             .into_iter().map(|m| (mode_label(m).into(), Value::DirectPlay(m))).collect(),
-        PickerKind::HdrOverlay => HdrOverlayBrightness::LADDER.into_iter()
-            .map(|b| (hdr_overlay_label(b).into(), Value::HdrOverlay(b))).collect(),
+        PickerKind::HdrOverlay => {
+            // A stepper, not a list: one row for the live percent, stepped with Left/Right.
+            // The label names the keys' job so the row reads as adjustable, not as a choice.
+            vec![(format!("- {} +", hdr_overlay_label(hdr)), Value::HdrOverlay(hdr))]
+        }
         PickerKind::NextEpisode => NextEpisodeMode::LADDER.into_iter()
             .map(|m| (next_episode_label(m).into(), Value::NextEpisode(m))).collect(),
         PickerKind::DeckPress => DeckPress::LADDER.into_iter()
@@ -698,7 +704,7 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::RemoteControl => remote_control_label(local.preference::<RemoteControlPref>()).into(),
         _ => {
             let current = resolve_value(field, quality, direct_play, prefs, local);
-            field_options(field, quality, direct_play, prefs).into_iter().find(|(_, v)| *v == current)
+            field_options(field, quality, direct_play, prefs, local.preference::<HdrOverlayBrightnessPref>()).into_iter().find(|(_, v)| *v == current)
                 .map_or_else(|| plx_os::i18n::msg::settings_audio_not_set().into(), |(s, _)| s)
         }
     }
@@ -766,12 +772,10 @@ fn mode_label(mode: DirectPlayMode) -> &'static str {
     match mode { DirectPlayMode::Auto => plx_os::i18n::msg::settings_playback_auto(), DirectPlayMode::Forced => plx_os::i18n::msg::settings_playback_forced(), DirectPlayMode::Disabled => plx_os::i18n::msg::settings_playback_disabled() }
 }
 
-fn hdr_overlay_label(brightness: HdrOverlayBrightness) -> &'static str {
-    match brightness {
-        HdrOverlayBrightness::Full => plx_os::i18n::msg::settings_playback_hdr_overlay_full(),
-        HdrOverlayBrightness::ThreeQuarters => plx_os::i18n::msg::settings_playback_hdr_overlay_three_quarters(),
-        HdrOverlayBrightness::Half => plx_os::i18n::msg::settings_playback_hdr_overlay_half(),
-    }
+/// The HDR overlay brightness as a percent read-out: the field list's row and the stepper row
+/// both show the number, never a rung name — there are no rungs any more.
+fn hdr_overlay_label(brightness: HdrOverlayBrightness) -> String {
+    format!("{}%", brightness.percent())
 }
 fn next_episode_label(mode: NextEpisodeMode) -> &'static str {
     match mode {
@@ -990,7 +994,7 @@ fn resolve_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
     }
 }
 fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
-    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView) -> Vec<(String, Value)> {
+    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, hdr: HdrOverlayBrightness) -> Vec<(String, Value)> {
     let kind = match field { PickerKind::IntroSkip => Some(plx_data::metadata::MarkerKind::Intro),
         PickerKind::CreditsSkip => Some(plx_data::metadata::MarkerKind::Credits), _ => None };
     if let Some(kind) = kind {
@@ -999,7 +1003,7 @@ fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
             if kind == plx_data::metadata::MarkerKind::Intro { Value::IntroSkip(mode, marker.scope) }
             else { Value::CreditsSkip(mode, marker.scope) })).collect();
     }
-    field_options(field, quality, direct_play, prefs)
+    field_options(field, quality, direct_play, prefs, hdr)
 }
 fn field_readout_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
     prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, local: &crate::registry::ScreenInputs) -> String {

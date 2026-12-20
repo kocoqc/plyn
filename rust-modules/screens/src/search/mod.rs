@@ -17,7 +17,7 @@ pub use memory::Memory;
 
 use std::borrow::Cow;
 use plx_data::search::{Item, Kind};
-use crate::registry::{AppFx, HomeTab, PageMemory, SearchLike, SearchReq};
+use crate::registry::{AppFx, HomeTab, LoopReq, PageMemory, SearchLike, SearchReq};
 use plx_data::stores::{StoreCmd, StoreId};
 use plx_data::stores::search::SearchCmd;
 use plx_ui::cards::{CardEvent, PageEdge, SectionFrame, SectionSpec, Shelf, Stack, StackEvent, StackMemory, StackPage};
@@ -280,6 +280,11 @@ impl SearchScreen {
 
     fn activate<H: SearchLike>(&mut self, elem: u32, held: bool, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         use plx_ui::widgets::{TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST};
+        if elem == plx_ui::widgets::TAB_KEY_SCAN {
+            self.keyboard(false, true, fx);
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
+            return Handled::Yes;
+        }
         if elem >= plx_ui::dispatch::STRIP_BASE {
             let request = match elem {
                 TAB_KEY_HOME => SearchReq::Tab(HomeTab::Home),

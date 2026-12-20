@@ -144,6 +144,8 @@ pub fn draw_caption_sample(
     position: plx_plex::plex::session::SubtitlePosition,
     tone: plx_plex::plex::session::SubtitleTone,
     font: plx_plex::plex::session::SubtitleFont,
+    outline_tone: plx_plex::plex::session::SubtitleOutlineTone,
+    outline_width: plx_plex::plex::session::SubtitleOutlineWidth,
     measure: &dyn Measure,
 ) {
     let scale = size_scale(size);
@@ -160,13 +162,13 @@ pub fn draw_caption_sample(
         let runs: Option<Vec<plx_gfx::caption_run::CaptionRun>> =
             lines.iter().map(|line| plx_gfx::caption_run::caption_run(&path, px, line)).collect();
         if let Some(runs) = runs {
-            let outline = theme::scrim_black(0.85);
+            let outline = subtitle_outline_ink_for(outline_tone);
             for (i, run) in runs.iter().enumerate() {
                 let base = lay.line_top(i) + CAPTION_TEXT_INSET
                     + (plx_media::player::text_style::INTER_BOLD_HHEA_ASCENT_EM * lay.face as f32).ceil();
                 let r = Rect::new(((SCR_W - run.w as f32) * 0.5).round(), base - run.ascent as f32, run.w as f32, run.h as f32);
-                // dark outline (4 offsets) then the caption in its tone, as the Inter draw does
-                for (dx, dy) in [(-2.0f32, 0.0f32), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)] {
+                // the outline (offset copies) then the caption in its tone, as the Inter draw does
+                for (dx, dy) in outline_offsets(outline_width) {
                     p.tex_premultiplied(run.tex, Rect::new(r.x + dx, r.y + dy, r.w, r.h), outline);
                 }
                 p.tex_premultiplied(run.tex, r, ink);
@@ -174,7 +176,7 @@ pub fn draw_caption_sample(
             return;
         }
     }
-    draw_caption_lines(p, &lines, &lay, ink);
+    draw_caption_lines(p, &lines, &lay, ink, outline_tone, outline_width);
 }
 
 /// The face file a subtitle font draws from, for the subtitle style preview; `None` for Inter, which the
@@ -190,17 +192,43 @@ fn sample_face_file(font: plx_plex::plex::session::SubtitleFont) -> Option<std::
 
 fn draw_caption_block(lines: &[String], lay: &CaptionLayout, model: &HudModel) {
     // white unless the viewer picked another tone (Settings, track menu)
-    draw_caption_lines(Painter::root(), lines, lay, subtitle_ink(model));
+    draw_caption_lines(Painter::root(), lines, lay, subtitle_ink(model), model.sub_outline_tone, model.sub_outline_width);
 }
 
-fn draw_caption_lines(p: Painter, lines: &[String], lay: &CaptionLayout, ink: [f32; 4]) {
+/// The ink the drawn caption's outline takes: the pick's colour, black at the 85% opacity it
+/// always had (the header's `&H26000000`), every other rung opaque.
+fn subtitle_outline_ink_for(tone: plx_plex::plex::session::SubtitleOutlineTone) -> [f32; 4] {
+    let [r, g, b] = tone.rgb8();
+    let alpha = if tone == plx_plex::plex::session::SubtitleOutlineTone::Black { 0.85 } else { 1.0 };
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, alpha]
+}
+
+/// The offset copies that draw the outline: eight directions at the pick's thickness, so the
+/// edge is even all round (four cardinal copies left the diagonals thin); none at width 0.
+fn outline_offsets(width: plx_plex::plex::session::SubtitleOutlineWidth) -> Vec<(f32, f32)> {
+    let d = width.units();
+    if d <= 0.0 {
+        return Vec::new();
+    }
+    let diag = d * std::f32::consts::FRAC_1_SQRT_2;
+    vec![(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d), (-diag, -diag), (diag, -diag), (-diag, diag), (diag, diag)]
+}
+
+fn draw_caption_lines(
+    p: Painter,
+    lines: &[String],
+    lay: &CaptionLayout,
+    ink: [f32; 4],
+    outline_tone: plx_plex::plex::session::SubtitleOutlineTone,
+    outline_width: plx_plex::plex::session::SubtitleOutlineWidth,
+) {
     let cx = SCR_W * 0.5;
-    let outline = theme::scrim_black(0.85);
+    let outline = subtitle_outline_ink_for(outline_tone);
     for (i, ln) in lines.iter().enumerate() {
         let top = lay.line_top(i);
         if let Ok(cs) = CString::new(ln.as_str()) {
-            // dark outline (4 offsets) then the bold caption in its tone — legible over any scene
-            for (dx, dy) in [(-2.0f32, 0.0f32), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)] {
+            // the outline (offset copies) then the bold caption in its tone — legible over any scene
+            for (dx, dy) in outline_offsets(outline_width) {
                 p.text(cs.as_ptr(), cx + dx, top + CAPTION_TEXT_INSET + dy, lay.face, outline, 1, 1);
             }
             p.text(cs.as_ptr(), cx, top + CAPTION_TEXT_INSET, lay.face, ink, 1, 1);
@@ -370,6 +398,17 @@ fn sub_screen_rect(r: (i32, i32, i32, i32), cw: i32, ch: i32) -> Rect {
 /// while leaving the dialogue still behind the scrim. Measuring the group and moving it as ONE
 /// unit is also why this is not a per-rect lift: two-line dialogue is two rects with different
 /// overhangs, and lifting each by its own would collapse them onto each other.
+/// How far DOWN to shift an image display set so its bottom touches [`SUB_BASE_Y`] (the
+/// caption baseline, `BOTTOM_GAP` above the frame's bottom): the set's own bottom is the
+/// lowest rect's, and a set already at or below the baseline shifts nothing.
+fn force_bottom_shift<I: Iterator<Item = Rect>>(rects: I) -> f32 {
+    let bottom = rects.map(|r| r.y + r.h).fold(f32::MIN, f32::max);
+    if bottom == f32::MIN {
+        return 0.0;
+    }
+    (SUB_BASE_Y - bottom).max(0.0)
+}
+
 fn hud_lift<I: Iterator<Item = Rect>>(rects: I, hud_up: bool, band: HudBand) -> f32 {
     if !hud_up {
         return 0.0;
@@ -455,14 +494,24 @@ pub fn draw_subtitle_bitmap(cache: &mut SubtitleBitmaps, hud_up: bool, band: Hud
                 cache.key = k;
                 cache.sel = sel;
             }
-            let lift = hud_lift(set.iter().map(|(_, r)| *r), hud_up, band);
+            // Force-to-bottom: the whole set shifts down as one unit (a sign over dialogue
+            // keeps its place above it) until its bottom touches the caption baseline; a set
+            // already there or below it does not move, and nothing ever shifts up. The cached
+            // rects stay as authored, so toggling the pick moves the cue on screen at once.
+            let down = if model.sub_force_bottom {
+                force_bottom_shift(set.iter().map(|(_, r)| *r))
+            } else {
+                0.0
+            };
+            let lift = hud_lift(set.iter().map(|(_, r)| Rect::new(r.x, r.y + down, r.w, r.h)), hud_up, band);
             // the tone TINTS a bitmap: the image shader multiplies by it, so a PGS cue keeps its
             // authored colours and outline and only gives up light (white is the identity)
             let tint = subtitle_tint(model);
             let p = Painter::root();
             for (tex, r) in set.iter() {
-                let dy = if overhangs(*r, band) { lift } else { 0.0 };
-                p.tex(*tex, Rect::new(r.x, r.y - dy, r.w, r.h), 0.0, tint);
+                let placed = Rect::new(r.x, r.y + down, r.w, r.h);
+                let dy = if overhangs(placed, band) { lift } else { 0.0 };
+                p.tex(*tex, Rect::new(placed.x, placed.y - dy, placed.w, placed.h), 0.0, tint);
             }
         }
     }

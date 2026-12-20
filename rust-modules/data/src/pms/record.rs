@@ -111,7 +111,7 @@ mod tests {
             logo: Some("/library/metadata/10/clearLogo/1700000000".into()),
             vcodec: "hevc".into(), acodec: "aac".into(),
             blur: [[-0.0, f32::from_bits(0x7fc01234), f32::INFINITY]; 4], has_blur: true,
-            kind: 3, resume_ms: 12345, show_rk: "10".into(), season_index: 2,
+            kind: 3, folder_parent: None, resume_ms: 12345, show_rk: "10".into(), season_index: 2,
             show_title: "Show".into(), ep_index: 4, unwatched: false, watched: true,
             aired: "2026-09-08".into(), child_count: i64::MAX,
             guid: Some([1; 12]), show_guid: Some([2; 12]),
@@ -120,6 +120,12 @@ mod tests {
             leaf_count: Some(10), viewed_leaf_count: Some(4), added_at: Some(i64::MAX),
             sort_info: Some(crate::pms::SortInfo { rating: Some(9.1), user_rating: Some(8.0),
                 view_count: Some(7), bitrate_kbps: Some(8000), media_count: 2, ..Default::default() }),
+            audio_channels: Some(6), audio_langs: vec!["eng".into()],
+            sub_langs: vec!["vie".into()], bluray: true,
+            ratings: vec![crate::metadata::Rating {
+                art: crate::metadata::RatingArt::TomatoFresh, value: 9.0, critic: true,
+            }],
+            ratings_fetched: true,
             versions: vec![crate::pms::MediaVersion {
                 id: plx_plex::plex::MediaId(3082), kbps: 25_200, resolution: "4k".into(),
                 vcodec: "hevc".into(), size: i64::MAX, hdr: true, ..Default::default()

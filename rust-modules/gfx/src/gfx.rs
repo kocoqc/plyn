@@ -168,9 +168,10 @@ macro_rules! glsl_lean {
 /// 2026-09-19 nothing may switch its noise off. A wash of one colour never reaches the program: it
 /// is a clear, [`flat_clear`]).
 ///
-/// **Only the SLOW-FIELD programs are built with it** — `fs_ambient`, `fs_field` (and its panel
-/// twin `fs_field_panel`) and `fs_glass`, the ones whose ramp is a blur, a field or a full-screen
-/// wash. `fs_src` and `fs_shadow`, the
+/// **Only the SLOW-FIELD programs are built with it** — `fs_ambient` (the wash, the dithered
+/// grad4 and the scrim layer), `fs_field` (and its panel twin `fs_field_panel`), `fs_glass` and
+/// `fs_art_wash`, the ones whose ramp is a blur, a field or a full-screen wash. `fs_src` and
+/// `fs_shadow`, the
 /// per-rect programs every card, chip, scrim and row highlight goes through, are deliberately plain:
 /// the prelude is not free on Midgard (then behind a uniform branch, which is itself not free —
 /// `dither.glsl` cost rule 1), and carrying it on those two was measured
@@ -272,14 +273,21 @@ const VS_AMBIENT_EDGE: &CStr =
 const VS_AMBIENT_BLOCKS: &CStr =
     glsl!("shaders/vs_ambient.vert", "#define PLX_DITHER_NC\n#define PLX_WASH_INK\n#define PLX_SCRIM_BLOCKS\n");
 /// The ground scrim drawn ALONE as a blended layer ([`draw_scrim_layer`]): `vs_ambient.vert`'s
-/// unrolled block field as the colour the plain, undithered fragment blends. For the frames the
+/// unrolled block field as the colour the DITHERED ambient fragment blends — a translucent
+/// dominant-colour shade over smooth artwork bands exactly like the wash does (owner video,
+/// 2026-12-15, Home's backdrop shade: horizontal treads that travelled as the ink changed), so
+/// the layer carries the shared output dither like every other slow field. For the frames the
 /// ground cannot carry the scrim in its own pass (a hero slide's two art layers; a resting hero
 /// whose opaque art hides the wash, so there is no ground pass).
-const VS_SCRIM_LAYER: &CStr =
-    glsl!("shaders/vs_ambient.vert", "#define PLX_SCRIM_BLOCKS\n#define PLX_SCRIM_LAYER\n");
+const VS_SCRIM_LAYER: &CStr = glsl!(
+    "shaders/vs_ambient.vert",
+    "#define PLX_SCRIM_BLOCKS\n#define PLX_SCRIM_LAYER\n#define PLX_DITHER_NC\n"
+);
 /// [`VS_SCRIM_LAYER`] for an [`EdgeShade`](scrim::EdgeShade) field.
-const VS_SCRIM_LAYER_EDGE: &CStr =
-    glsl!("shaders/vs_ambient.vert", "#define PLX_SCRIM_EDGE\n#define PLX_SCRIM_LAYER\n");
+const VS_SCRIM_LAYER_EDGE: &CStr = glsl!(
+    "shaders/vs_ambient.vert",
+    "#define PLX_SCRIM_EDGE\n#define PLX_SCRIM_LAYER\n#define PLX_DITHER_NC\n"
+);
 const VS_IMG_DITHERED: &CStr = glsl_vs_dithered!("shaders/vs_img.vert");
 const VS_SRC_DITHERED: &CStr = glsl_vs_dithered!("shaders/vs_src.vert");
 const FS_IMG: &CStr = glsl_lean!("shaders/fs_img.frag", "");
@@ -1046,6 +1054,7 @@ struct ScrimLayerProgram {
     prog: c_uint,
     rect: c_int,
     ink: c_int,
+    dither: c_int,
     scrim: ScrimLoc,
 }
 /// The ambient field's PLAIN program (`FS_AMBIENT_PLAIN`) — the corner fade's (`draw_grad4`), never
@@ -1720,16 +1729,19 @@ pub fn init_gl() -> Result<(), GfxFault> {
         APROG_BLOCKS = init_ambient_scrim(VS_AMBIENT_BLOCKS, "ambient (blocks) prog link failed")?;
         SCRIM_SENT = [scrim::GroundShade::NONE; 6];
         let init_scrim_layer = |vs: &CStr, msg: &str| -> Result<Option<ScrimLayerProgram>, GfxFault> {
-            let prog = degrade_on_link_failure(link_program(vs.as_ptr(), FS_AMBIENT_PLAIN.as_ptr()), msg)?;
+            // The dithered fragment, not the plain twin: the shade is a slow field over
+            // smooth artwork and bands undithered (see `VS_SCRIM_LAYER`).
+            let prog = degrade_on_link_failure(link_program(vs.as_ptr(), FS_AMBIENT.as_ptr()), msg)?;
             if prog == 0 {
                 return Ok(None);
             }
-            use_prog(prog);
+            let dither = dither_uniforms(prog); // binds `prog`
             glUniform2f(glGetUniformLocation(prog, c"u_screen".as_ptr()), SCR_W, SCR_H);
             Ok(Some(ScrimLayerProgram {
                 prog,
                 rect: glGetUniformLocation(prog, c"u_rect".as_ptr()),
                 ink: glGetUniformLocation(prog, c"u_ink".as_ptr()),
+                dither,
                 scrim: ScrimLoc::of(prog),
             }))
         };
@@ -2530,8 +2542,12 @@ pub fn scrim_layer_ok() -> bool {
 /// ([`draw_ambient_inked`], [`draw_art_wash`]), for the frames that pass cannot take it: a hero
 /// slide, which has two art layers and needs the scrim OVER both, and a resting hero whose opaque
 /// photograph covers the wash, so that no ground pass is drawn for the scrim to ride in
-/// (Home's `wash_hidden`). Not dithered (a translucent scrim over a photograph has nothing to
-/// band, as [`draw_grad4`]'s). It draws nothing when the program did not link
+/// (Home's `wash_hidden`). Dithered with the shared output noise: a translucent
+/// dominant-colour shade over smooth artwork DOES band — its slow alpha falloff quantises into
+/// treads (owner video, 2026-12-15). The noise rides the rgb and is scaled by the shade's alpha
+/// in the blend, so where the shade is strongest (alpha ~0.8-0.9) the output noise is
+/// ±~0.8 LSB, near the ±1 LSB the opaque fields take; the faint tail gets proportionally less.
+/// It draws nothing when the program did not link
 /// ([`scrim_layer_ok`] says so; no caller needs to ask first).
 ///
 /// **It draws only where the shade is, with adaptive strip meshes.** A full `16×16` strip grid
@@ -2565,6 +2581,7 @@ pub fn draw_scrim_layer(x: f32, y: f32, w: f32, h: f32, ink: [f32; 3], scrim: &s
         };
         use_prog(p.prog);
         let ext = set_rect(p.rect, x, y, w, h);
+        glUniform1f(p.dither, DITHER_LSB);
         glUniform3f(p.ink, ink[0], ink[1], ink[2]);
         send_scrim(slot, p.scrim, scrim);
         draw_scrim_mesh(mesh, ext);
@@ -2811,13 +2828,49 @@ pub fn draw_grad4(
     br: *const f32,
     bl: *const f32,
 ) {
+    // Never dithered (a corner fade over artwork content: noise there is grain on a
+    // photograph), so always the plain twin when it linked. A broad, slow alpha gradient
+    // that IS the ground the eye rests on takes `draw_grad4_dithered` instead.
+    draw_grad4_impl(0.0, x, y, w, h, tl, tr, br, bl);
+}
+
+/// [`draw_grad4`] with the shared output dither — for a broad, slow alpha gradient that is
+/// itself the picture's ground rather than a fade over artwork content: Home's preview-header
+/// ink, half strength at the top of the screen fading to nothing over ~540 rows, whose
+/// undithered ramp came out as horizontal treads that travelled as the ink changed (owner
+/// video, 2026-12-15). The noise is scaled by the gradient's alpha in the blend, so it is
+/// ±½ LSB of output where the ink is strongest and less in the tail — the tail's treads are
+/// softened, not erased. Same one-ink-at-four-alphas rule as [`draw_grad4`].
+pub fn draw_grad4_dithered(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    tl: *const f32,
+    tr: *const f32,
+    br: *const f32,
+    bl: *const f32,
+) {
+    draw_grad4_impl(DITHER_LSB, x, y, w, h, tl, tr, br, bl);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_grad4_impl(
+    amp: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    tl: *const f32,
+    tr: *const f32,
+    br: *const f32,
+    bl: *const f32,
+) {
     if culled(x, y, w, h) || gate(Class::Grad, x, y, w, h) {
         return;
     }
     unsafe {
-        // Never dithered (a translucent scrim over artwork has nothing to band), so always the
-        // plain twin when it linked.
-        let (prog, l_rect, l_tl, l_tr, l_br, l_bl) = ambient_program(0.0);
+        let (prog, l_rect, l_tl, l_tr, l_br, l_bl) = ambient_program(amp);
         use_prog(prog); // u_screen is set once per program at init
         let ext = set_rect(l_rect, x, y, w, h);
         glUniform4fv(l_tl, 1, tl);
@@ -2825,7 +2878,10 @@ pub fn draw_grad4(
         glUniform4fv(l_br, 1, br);
         glUniform4fv(l_bl, 1, bl);
         if prog == APROG {
-            glUniform1f(AL_DITHER, 0.0);
+            glUniform1f(AL_DITHER, amp);
+            // The wash program's ink ramp at zero weight — an exact no-op, so the corners
+            // stand as given whatever the last wash draw left in the uniforms.
+            glUniform2f(AL_INKA, 0.0, 0.0);
         }
         draw_field_mesh(ext);
     }
@@ -8162,7 +8218,10 @@ pub const DITHER_LSB: f32 = 2.0 / 255.0;
 /// answered 0. A rect's ramp is a scrim or a two-stop fill, crossing tens of codes over hundreds
 /// of pixels, and nobody had reported a tread on one; the fields that DID band (the wash, the
 /// glass blur, and the modal ground whose program slot the underlay field now holds) are exactly
-/// the three that keep the prelude.
+/// the ones that keep the prelude. A tread WAS reported on one broad gradient rect — Home's
+/// preview-header ink (2026-12-15) — and it routes through `draw_grad4_dithered`, the ambient
+/// field program, not back onto the per-rect programs; the backdrop shade's scrim layer took
+/// the same prelude for the same report.
 
 /// **The rule for a surface whose ramp is in SAMPLED DATA or a whole-screen field** — the frosted
 /// glass over a blurred snapshot and the Settings ground's desaturate-and-tint grade. (The ambient
@@ -10987,6 +11046,8 @@ mod tests {
             ("vs_ambient.vert (art wash)", VS_ART_WASH),
             ("vs_ambient.vert (art wash edge)", VS_ART_WASH_EDGE),
             ("vs_ambient.vert (art wash blocks)", VS_ART_WASH_BLOCKS),
+            ("vs_ambient.vert (scrim layer)", VS_SCRIM_LAYER),
+            ("vs_ambient.vert (scrim layer edge)", VS_SCRIM_LAYER_EDGE),
             ("vs_img.vert", VS_IMG_DITHERED),
             ("vs_src.vert", VS_SRC_DITHERED),
         ] {

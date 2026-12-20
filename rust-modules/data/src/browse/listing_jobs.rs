@@ -451,6 +451,9 @@ pub struct BrowsePageReq {
     include_meta: bool,
     confirm_sort: bool,
     restore: Option<Restore>,
+    /// `None` for the flat `/all` listing; `Some(parent)` for a Folders page, where `parent`
+    /// is the current folder's parent value (`None` at the section root).
+    folder_parent: Option<Option<String>>,
 }
 
 impl BrowsePageReq {
@@ -462,8 +465,8 @@ impl BrowsePageReq {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(sid: ServerId, key: ClientKey, gen: u32, sec: usize, start: usize, section: i64,
         sort: String, filters: Vec<(String, String)>, include_meta: bool, confirm_sort: bool,
-        restore: Option<Restore>) -> Self {
-        Self { sid, key, gen, sec, start, section, sort, filters, include_meta, confirm_sort, restore }
+        restore: Option<Restore>, folder_parent: Option<Option<String>>) -> Self {
+        Self { sid, key, gen, sec, start, section, sort, filters, include_meta, confirm_sort, restore, folder_parent }
     }
 }
 
@@ -520,11 +523,11 @@ pub fn finish_browse_page_job(port: &BrowsePagePort, addr: Addr, client: &'stati
 /// swaps for a read that panics.
 fn finish_page_with(port: &BrowsePagePort, addr: Addr, client: &'static Client, req: BrowsePageReq,
     read: impl FnOnce(&Client, ServerId, &SectionQuery<'_>, bool, Option<&Restore>) -> ListingPage) {
-    let BrowsePageReq { sid, key, gen, sec, start, section, sort, filters, include_meta, confirm_sort, restore } = req;
+    let BrowsePageReq { sid, key, gen, sec, start, section, sort, filters, include_meta, confirm_sort, restore, folder_parent } = req;
     let page = catch_unwind(AssertUnwindSafe(|| {
         let query = SectionQuery {
             section_key: section, sort: &sort, filters: &filters, start: start as i64, size: PAGE as i64,
-            include_meta,
+            include_meta, folder_parent: folder_parent.as_ref().map(|parent| parent.as_deref()),
         };
         read(client, sid, &query, confirm_sort, restore.as_ref())
     }))

@@ -201,7 +201,7 @@ fn the_interface_resolution_picker_writes_install_wide_and_reverts_on_a_refused_
     let _session = plx_plex::plex::session::TempSession::new("picker-resolution");
     assert_eq!(PickerKind::UiResolution.kind(), None, "listed by the Settings root, not a field list");
     assert_eq!(PickerKind::UiResolution.parent_title(), plx_os::i18n::msg::settings_title());
-    let options = field_options(PickerKind::UiResolution, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::UiResolution, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_resolution_auto().to_string(), Value::UiResolution(UiResolution::Auto)),
         ("1600x900".to_string(), Value::UiResolution(UiResolution::Hd900)),
@@ -245,14 +245,14 @@ fn retained_resolution_and_durable_profile_values_ignore_ambient_replacement() {
     let stamp = session.seated("kid", "retained-account");
     assert!(plx_plex::plex::session::update(|cur| {
         let mut next = cur.clone();
-        put_own::<HdrOverlayBrightnessPref>(&mut next.prefs.profile_prefs, "kid", &stamp, HdrOverlayBrightness::Half);
+        put_own::<HdrOverlayBrightnessPref>(&mut next.prefs.profile_prefs, "kid", &stamp, HdrOverlayBrightness(50));
         Some(next)
     }));
     let inputs = crate::registry::capture_fixture();
     let page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &inputs);
     session.seated("other", "retained-account");
-    assert!(page.durable(&Value::HdrOverlay(HdrOverlayBrightness::Half)));
-    assert!(!page.durable(&Value::HdrOverlay(HdrOverlayBrightness::ThreeQuarters)));
+    assert!(page.durable(&Value::HdrOverlay(HdrOverlayBrightness(50))));
+    assert!(!page.durable(&Value::HdrOverlay(HdrOverlayBrightness(75))));
     let mut injected = inputs;
     injected.session = std::sync::Arc::new(injected.session.with_ui_resolution(UiResolution::Hd720));
     let page = PickerPage::new(EntryId(0), PickerKind::UiResolution, &injected);
@@ -266,7 +266,7 @@ fn the_detail_autoplay_picker_lists_three_modes_and_saves_through_the_profile_do
     let _session = plx_plex::plex::session::TempSession::new("picker-detail-autoplay");
     assert_eq!(PickerKind::DetailAutoplay.kind(), None, "listed by the Settings root, not a field list");
     assert_eq!(PickerKind::DetailAutoplay.parent_title(), plx_os::i18n::msg::settings_title());
-    let options = field_options(PickerKind::DetailAutoplay, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::DetailAutoplay, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_detail_autoplay_trailers().to_string(), Value::DetailAutoplay(DetailAutoplay::Trailers)),
         (plx_os::i18n::msg::settings_detail_autoplay_theme_music().to_string(), Value::DetailAutoplay(DetailAutoplay::ThemeMusic)),
@@ -314,7 +314,7 @@ fn the_remote_control_picker_lists_on_and_off_and_saves_the_choice() {
     let _session = plx_plex::plex::session::TempSession::new("picker-remote-control");
     assert_eq!(PickerKind::RemoteControl.kind(), Some(Kind::Playback));
     assert_eq!(PickerKind::RemoteControl.parent_title(), plx_os::i18n::msg::settings_playback_title());
-    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, None);
+    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness::default());
     assert_eq!(options, [
         (plx_os::i18n::msg::settings_playback_remote_control_on().to_string(), Value::RemoteControl(RemoteControl::On)),
         (plx_os::i18n::msg::settings_playback_remote_control_off().to_string(), Value::RemoteControl(RemoteControl::Off)),
@@ -340,4 +340,161 @@ fn the_remote_control_picker_lists_on_and_off_and_saves_the_choice() {
         assert_eq!(popped(&emitted), ok);
         assert_eq!(page.state.io.status.is_empty(), ok);
     }
+}
+
+/// A Left/Right key as the engine re-delivers it at the edge: no neighbour, so the screen
+/// owns it. `ms` is the event's tick, for the hold cadence.
+fn step_key(key: Key, edge: Edge, ms: u32) -> ScreenEvent<InnerHost> {
+    ScreenEvent::Input(InputEvent { at: Tick { ms, dt_us: 0 }, source: Source::RemoteFifo,
+        kind: InputKind::Key { key, sym: 0, wcode: 0, edge, at_edge: true } })
+}
+
+fn hdr_choice(emitted: &[Stamped<InnerHost>]) -> Option<HdrOverlayBrightness> {
+    emitted.iter().find_map(|e| match &e.fx {
+        Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::HdrOverlayBrightness(v), _))) => Some(*v),
+        _ => None,
+    })
+}
+
+/// **The HDR overlay picker is one stepper row, not a list**: it shows the live percent
+/// ("- 80% +"), its checkmark is the only row, and the field list reads the same number.
+#[test]
+fn the_hdr_picker_is_one_stepper_row_showing_the_live_percent() {
+    use plx_media::route::HdrOverlayBrightness;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hdr-stepper-row");
+    let previous = plx_media::route::hdr_overlay_brightness();
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(80));
+    assert_eq!(
+        field_options(PickerKind::HdrOverlay, Quality::Original, DirectPlayMode::Auto, None, HdrOverlayBrightness(80)),
+        [("- 80% +".to_string(), Value::HdrOverlay(HdrOverlayBrightness(80)))]
+    );
+    // The field list reads the stored pick, not the live cell: seat the stored 80% in the
+    // fixture's session before asking it.
+    let mut inputs = crate::registry::capture_fixture();
+    let session_80 = (*inputs.session).clone().with_pref::<plx_plex::plex::session::HdrOverlayBrightnessPref>(HdrOverlayBrightness(80));
+    inputs.session = std::sync::Arc::new(session_80);
+    assert_eq!(field_readout(PickerKind::HdrOverlay, Quality::Original, DirectPlayMode::Auto, None, &inputs), "80%");
+    let page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &inputs);
+    assert_eq!(page.state.checked, 0, "the one row is the checked row");
+    assert_eq!(page.state.selected, 0);
+    assert_eq!(page.form.selected_id(), Some(&OptionId::Choice(Value::HdrOverlay(HdrOverlayBrightness(80)))));
+    plx_media::route::restore_hdr_overlay_brightness(previous);
+}
+
+/// **Right steps the brightness up by 5% and Left steps it down**, each step an Optimistic
+/// write with no receipt, so the page stays open; at a limit no write is emitted at all.
+/// The row's percent follows the live publish on the next tick.
+#[test]
+fn left_and_right_step_the_hdr_brightness_by_five_with_no_receipt() {
+    use plx_media::route::HdrOverlayBrightness;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hdr-step");
+    let previous = plx_media::route::hdr_overlay_brightness();
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(75));
+    let mut page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &crate::registry::capture_fixture());
+
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Down, 1000), 0);
+    assert!(!popped(&emitted), "a step does not pop the page");
+    assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(80)), "Right steps 75 to 80");
+    // The app executor publishes the step live, as the stored pick and the live cell; the
+    // next tick moves the row to it.
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(80));
+    drive_preferences(&mut page, tick(), 0, ProfilePrefs { hdr_overlay_brightness: Some(HdrOverlayBrightness(80)), ..Default::default() });
+    assert_eq!(page.form.selected_id(), Some(&OptionId::Choice(Value::HdrOverlay(HdrOverlayBrightness(80)))));
+    assert_eq!(page.state.checked, 0);
+
+    let emitted = drive(&mut page, step_key(Key::Left, Edge::Down, 2000), 0);
+    assert!(!popped(&emitted));
+    assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(75)), "Left steps 80 back to 75");
+
+    page.hdr = HdrOverlayBrightness(0);
+    let emitted = drive(&mut page, step_key(Key::Left, Edge::Down, 3000), 0);
+    assert_eq!(hdr_choice(&emitted), None, "Left at 0% writes nothing");
+    assert!(!popped(&emitted));
+
+    page.hdr = HdrOverlayBrightness(100);
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Down, 4000), 0);
+    assert_eq!(hdr_choice(&emitted), None, "Right at 100% writes nothing");
+    assert!(!popped(&emitted));
+
+    plx_media::route::restore_hdr_overlay_brightness(previous);
+}
+
+/// **A held key steps at the player panels' cadence**: the first hardware repeat lands too
+/// soon and is swallowed, the next one a full step later is admitted.
+#[test]
+fn a_held_hdr_key_steps_at_the_panel_cadence() {
+    use plx_media::route::HdrOverlayBrightness;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hdr-repeat");
+    let previous = plx_media::route::hdr_overlay_brightness();
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(75));
+    let mut page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &crate::registry::capture_fixture());
+
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Down, 1000), 0);
+    assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(80)), "a fresh press steps at once");
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(80));
+    drive(&mut page, tick(), 0);
+
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Repeat, 1050), 0);
+    assert_eq!(hdr_choice(&emitted), None, "a repeat 50 ms later is swallowed");
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Repeat, 1110), 0);
+    assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(85)), "a repeat a full step later is admitted");
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(85));
+    drive(&mut page, tick(), 0);
+
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Repeat, 1160), 0);
+    assert_eq!(hdr_choice(&emitted), None, "and the cadence holds for the next repeat too");
+    let emitted = drive(&mut page, step_key(Key::Right, Edge::Repeat, 1220), 0);
+    assert_eq!(hdr_choice(&emitted), Some(HdrOverlayBrightness(90)));
+
+    plx_media::route::restore_hdr_overlay_brightness(previous);
+}
+
+/// OK on the stepper row pops without a write when the stored copy already has the live
+/// value — the steps already published it, so there is nothing left to save.
+#[test]
+fn ok_on_the_hdr_stepper_pops_without_rewriting_a_saved_value() {
+    use plx_media::route::HdrOverlayBrightness;
+    use plx_plex::plex::session::{put_own, HdrOverlayBrightnessPref};
+    let _serial = plx_base::testlock::serial();
+    let session = plx_plex::plex::session::TempSession::new("picker-hdr-ok-pops");
+    let previous = plx_media::route::hdr_overlay_brightness();
+    let stamp = session.seated("kid", "picker-account");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        put_own::<HdrOverlayBrightnessPref>(&mut next.prefs.profile_prefs, "kid", &stamp, HdrOverlayBrightness(80));
+        Some(next)
+    }));
+    plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(80));
+
+    let mut page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &crate::registry::capture_fixture());
+    let emitted = drive(&mut page, ScreenEvent::Activate(0), 0);
+    assert!(popped(&emitted), "the stored 80% is the live 80%: OK only leaves");
+    assert_eq!(preference_commands(&emitted), 0, "and writes nothing");
+    plx_media::route::restore_hdr_overlay_brightness(previous);
+}
+
+/// **Both horizontal edges of the HDR stepper belong to the screen.** The table view's
+/// default LEFT edge is Back (the crumb is literal), which would leave the page before a
+/// Left press could step the brightness down; the stepper claims it, as RIGHT already is.
+/// An ordinary choice list keeps LEFT as Back.
+#[test]
+fn the_hdr_stepper_claims_both_horizontal_edges() {
+    use plx_ui::screen::EdgeRule;
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("picker-hdr-edges");
+    let page = PickerPage::new(EntryId(0), PickerKind::HdrOverlay, &crate::registry::capture_fixture());
+    let mut groups = Vec::new();
+    Focusable::<InnerHost>::groups(&page, &context(0), &mut groups);
+    let table = groups.iter().find(|g| g.id == GroupId(0)).expect("the stepper row's group");
+    assert!(matches!(table.edge[2], EdgeRule::Screen), "LEFT steps down, it does not leave: {:?}", table.edge);
+    assert!(matches!(table.edge[3], EdgeRule::Screen), "RIGHT steps up: {:?}", table.edge);
+
+    let page = PickerPage::new(EntryId(0), PickerKind::Quality, &crate::registry::capture_fixture());
+    let mut groups = Vec::new();
+    Focusable::<InnerHost>::groups(&page, &context(0), &mut groups);
+    let table = groups.iter().find(|g| g.id == GroupId(0)).expect("the choice list's group");
+    assert!(matches!(table.edge[2], EdgeRule::Nav(_)), "a choice list keeps LEFT as Back: {:?}", table.edge);
 }

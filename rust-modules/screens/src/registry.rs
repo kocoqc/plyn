@@ -456,13 +456,25 @@ pub enum SearchReq {
 /// Bounded actions emitted by the owned Home page. Item identity is always server-scoped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeReq {
-    Play { sid: plx_plex::plex::ServerId, rk: String, resume_ns: i64 },
+    /// Play/resume `rk`. `clean` is the header Play button's entry (owner,
+    /// 2026-12-15): straight into the film, no HUD or menu shown on entry
+    /// (a key still raises the HUD as before). A poster's own press keeps
+    /// the transport's usual linger.
+    Play { sid: plx_plex::plex::ServerId, rk: String, resume_ns: i64, clean: bool },
     Detail { sid: plx_plex::plex::ServerId, rk: String },
     ItemMenu { sid: plx_plex::plex::ServerId, rk: String },
     /// BACK from the shelves: fold to the hero and seat the engine in its remembered hero group.
     FoldToHero,
     Account,
     Tab(HomeTab),
+    /// OK on a shelf's trailing "Xem thêm" tile: open the full listing behind that row — the
+    /// Library grid of section `section` on `sid`, opened fresh (`QueryEdit::OpenListing`):
+    /// `recent` orders it by date added, newest first (a Recently Added row, the Vietnamese
+    /// row), and `country` is the country tag id the listing filters by (the Vietnamese row's
+    /// own, from its hub key), `None` for the whole library. The application validates the
+    /// section against the retained directory before it navigates, so a stale row refuses
+    /// rather than dead-ending.
+    SeeMore { sid: plx_plex::plex::ServerId, section: i64, recent: bool, country: Option<String> },
 }
 
 /// Stable top-strip destinations; availability changes presentation, never identity.
@@ -1970,6 +1982,8 @@ pub enum LoopReq {
     /// BACK at a root the platform owns (Home, the FIRST consent question): hand the screen to
     /// the television. Retires with the Navigation root rule (phase 12).
     BackAtRoot,
+    /// Home's exit confirmation answered Thoát: end the process (the loop's `running`).
+    ExitApp,
     /// Privacy & data → Delete all local data, confirmed: erase, sign out, land on sign-in.
     /// Retires when Session owns the sign-in (phase 6).
     DeleteAllLocalData,
@@ -2006,6 +2020,11 @@ pub enum LoopReq {
     /// Lab builds only, and it changes no route: the tester stays where they were and the toast
     /// says what happened.
     AccountSendDiagnostics,
+    /// The top strip's scan mark (owner, 2026-12-20): ask the household server(s)
+    /// to scan every library (`GET /library/sections/{id}/refresh` per section),
+    /// then reload Home's lists. The loop owns the worker and the feedback toast;
+    /// a screen only names the press.
+    ScanLibraries,
 }
 
 /// Any host that carries this bundle. The screens under `screens/` are written against it, so the
@@ -3065,7 +3084,7 @@ where
                 // overlay opening on this page's own stack changes the input owner and must not
                 // be mistaken for a new origin.
                 page.origin = self.player_origin.take();
-                page.hud.extend(cx.tick.ms, self.player_hud_ms.take().unwrap_or(crate::player::input::HUD_LINGER_MS));
+                page.hud.seed(cx.tick.ms, self.player_hud_ms.take().unwrap_or(crate::player::input::HUD_LINGER_MS));
                 page.publish();
                 Box::new(page)
             }
@@ -3521,7 +3540,10 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // canon tag 16), and the hero overflow's argument carries the page's item for its Delete row
 // (`HeroOverflow{rows:len,delete:Option<…>}`). Previous pin: 0x0c73_d7b2_0b49_1548.
 // Re-record incompatible replay anchors.
-const SCREEN_SHAPES_PIN: u64 = 0x4987_1f2b_9eb5_3126;
+// Folder browsing: the Library grid's pending transaction gains `FolderOpen{parent,title}` and
+// `FolderUp` (canon tags 4 and 5 in `library::transactions::SHAPE`). Previous pin:
+// 0x4987_1f2b_9eb5_3126. Re-record incompatible replay anchors.
+const SCREEN_SHAPES_PIN: u64 = 0x2915_28b5_0d5d_8371;
 
 #[cfg(test)]
 mod arg_tests {

@@ -90,8 +90,9 @@ fn the_ladder_keeps_its_anchor_for_every_line() {
     for (what, s, h) in [
         ("two-line premise", &s_two, 2.0 * HOME_LABEL_H),
         ("one-line premise", &s_one, HOME_LABEL_H),
-        ("movie identity", &s_resumed, HOME_LABEL_H),
-        ("episode identity", &s_label, HOME_LABEL_H),
+        // identity band + tight gap + one-line synopsis (the focus preview's info block)
+        ("movie identity", &s_resumed, 2.0 * HOME_LABEL_H + theme::space::SM),
+        ("episode identity", &s_label, 2.0 * HOME_LABEL_H + theme::space::SM),
     ] {
         let block = s.block.expect(what);
         assert_eq!(block.h, h, "{what}: the block's height");
@@ -197,4 +198,31 @@ fn the_title_to_metadata_to_actions_gaps_are_the_same_for_art_and_for_type() {
         plx_ui::theme::hero::HOME_ACTIONS_GAP,
         "the block's foot to the actions is the ladder's other gap"
     );
+}
+
+/// **The focus-preview info block**: a movie/show/episode hero carries BOTH its metadata band
+/// (year, length, genres, score, quality and rating chips) and a short synopsis under it, the
+/// block's foot still anchored 30 above the action row.
+#[test]
+fn hero_info_carries_metadata_and_synopsis_together() {
+    let _guard = plx_base::testlock::serial();
+    let m = &plx_ui::fixture::FixtureMeasure;
+    let film = PmsMovie {
+        year: 2010, rating: "PG-13".into(), video_resolution: Some("4k".into()),
+        audience_rating: Some(8.4), ..movie()
+    };
+    let drawn = plx_gfx::text::capture_text_runs_for_test(|| {
+        hero_content(&film, Painter::recording(), 0.0, m)
+    }).join("\n");
+    for word in ["Movie", "2010", "15m", "Fantasy, Adventure", "8.4", "4K", "PG-13", FIRST] {
+        assert!(drawn.contains(word), "{word} missing from {drawn:?}");
+    }
+    let (stack, _) = hero_ladder(&film);
+    let block = stack.block.expect("the info block");
+    assert_eq!(block.y + block.h, 638.0, "the block's foot stays anchored above the actions");
+    assert_eq!(block.h, HOME_LABEL_H + theme::space::SM + home_synopsis(FIRST).measure_h(theme::hero::HOME_SYNOPSIS_W),
+        "metadata line, one tight gap, then the synopsis");
+    // No summary: the metadata band alone, exactly the old one-line block.
+    let mute = PmsMovie { summary: String::new(), ..film };
+    assert_eq!(hero_ladder(&mute).0.block.map(|b| b.h), Some(HOME_LABEL_H));
 }

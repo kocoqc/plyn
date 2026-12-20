@@ -428,7 +428,11 @@ enum Mount {
     /// `tallest` is the height the host's TALLEST page needs, which alone decides the side
     /// ([`popover::anchor_panel`]'s `need_h`): a menu whose pages differ in height keeps one side for all of them, so
     /// the card does not flip under a viewer who pushes a page. `None`: each page decides for itself.
-    Video { anchor: [u32; 4], placement: Placement, shade: Shade, tallest: Option<f32>, side: std::cell::Cell<popover::Side> },
+    Video { anchor: [u32; 4], placement: Placement, shade: Shade, tallest: Option<f32>, side: std::cell::Cell<popover::Side>,
+        /// The card stands in the safe frame's top-right corner instead of beside its anchor
+        /// ([`Menu::set_top_right`]) — a page of the menu that must not cover the picture's
+        /// bottom (the player's subtitle Style page). The host states it per page showing.
+        top_right: bool },
     Page,
 }
 
@@ -447,7 +451,7 @@ impl MenuCore {
             Host::BesideGlass { anchor } => Mount::BesideGlass { anchor },
             Host::Sheet { anchor } => Mount::Sheet { anchor },
             Host::Video { anchor, placement, shade, need_h } => {
-                Mount::Video { anchor, placement, shade, tallest: need_h, side: std::cell::Cell::new(popover::Side::Above) }
+                Mount::Video { anchor, placement, shade, tallest: need_h, side: std::cell::Cell::new(popover::Side::Above), top_right: false }
             }
             Host::Page => Mount::Page,
         };
@@ -532,9 +536,13 @@ impl MenuCore {
                 let w = table.menu_panel_width(measure);
                 (popover::under_or_above_fit(rect_of(*anchor), w, height(w)), None)
             }
-            Mount::Video { anchor, placement, tallest, .. } => {
+            Mount::Video { anchor, placement, tallest, top_right, .. } => {
                 let w = table.menu_panel_width(measure);
                 let h = height(w).max(120.0);
+                if *top_right {
+                    let placed = popover::corner_panel(w, h);
+                    return (placed.rect, Some(placed.side));
+                }
                 // the side is decided on the tallest page the host shows, else on this page's own height
                 let placed = popover::anchor_panel(rect_of(*anchor), (w, h), tallest.unwrap_or(h), *placement);
                 (placed.rect, Some(placed.side))
@@ -752,6 +760,16 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
 
     pub fn class(&self) -> Class {
         self.core.class
+    }
+
+    /// **Stand a video card in the safe frame's top-right corner** ([`popover::corner_panel`])
+    /// instead of beside its anchor, or back. The host states it for the page showing (the
+    /// player's subtitle Style page, which must never cover the caption being adjusted); other
+    /// hosts ignore it. The card springs to the corner on the page change that states it.
+    pub fn set_top_right(&mut self, top_right: bool) {
+        if let Mount::Video { top_right: kept, .. } = &mut self.core.mount {
+            *kept = top_right;
+        }
     }
 
     /// What the panel stands on.
@@ -1097,9 +1115,9 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
         }
     }
 
-    /// **Stand on `page`, opened from the row `opener`**, as a press on it would: a test's way onto a page with no row to it
-    /// on the page showing (a live rebuild can leave one standing).
-    #[cfg(any(test, feature = "test-support"))]
+    /// **Stand on `page`, opened from the row `opener`**, as a press on it would: a host's way onto a page whose
+    /// opener row is not a Nav row (the player's Style steppers, whose OK opens the field's picker while
+    /// LEFT/RIGHT step it in place), and a test's way onto a page with no row to it on the page showing.
     pub fn open_page(&mut self, page: P, opener: Id, build: &mut Build<'_, P, Id, A>) -> bool {
         self.push(page, opener, build)
     }

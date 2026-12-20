@@ -42,10 +42,9 @@
 //!
 //! The screen asks `player::subtitle_draw` for the source and that position, and subtracts the
 //! viewer's timing offset from the clock it samples there, so the offset composes with the
-//! correction. Because the whole file is here, a sidecar is the one kind of track
-//! that can be ADVANCED as well as delayed — [`selected`] is what `player::subtitle_offset_range_ms`
-//! reads to offer it the sidecar offset range (see `subtitle_offset_range_ms`), where an embedded track
-//! gets a delay only.
+//! correction. Because the whole file is here, a sidecar's timing advance is exact where an
+//! embedded track's reads the demuxer's read-ahead; the offset range itself is the same
+//! symmetric -60..=+60 s for both (`player::subtitle_offset_range_ms`).
 //!
 //! # Threading
 //!
@@ -102,7 +101,7 @@ struct Content {
 /// The file an authored script was loaded from, and the pick its held script was built for.
 struct AuthoredInk {
     file: Arc<[u8]>,
-    tone: plx_plex::plex::session::SubtitleTone,
+    picks: super::ass_ink::Picks,
     /// The file has a style the colour pick recolours ([`super::ass_ink::takes_colour`]), read once from
     /// the FILE's bytes.
     takes_colour: bool,
@@ -247,8 +246,7 @@ pub fn deselect() {
 }
 
 /// Is a sidecar the selected subtitle? True from the pick, before its file has arrived — the
-/// question is which KIND of track the viewer chose (it decides the timing offset's range,
-/// `player::subtitle_offset_range_ms`), not whether a cue is ready.
+/// question is which KIND of track the viewer chose, not whether a cue is ready.
 pub fn selected() -> bool {
     state().want.is_some()
 }
@@ -398,8 +396,8 @@ fn ass_source_styled(burned: bool, style: TextStyle) -> Option<Arc<super::ass::S
     // An authored script takes the pick in its white styles. The whole file is scanned and copied when
     // the pick moves to or from a colour (a grey or a size changes nothing in it), so that is a worker's
     // job too, and the old look stays up until it publishes.
-    if content.ink.as_ref().is_some_and(|ink| ink.tone != style.tone) {
-        plx_base::diag::spans::span("restyle", || start_recolour(content, style.tone));
+    if content.ink.as_ref().is_some_and(|ink| ink.picks != style.into()) {
+        plx_base::diag::spans::span("restyle", || start_recolour(content, style.into()));
     }
     if content.font_generation != Some(generation) {
         let super::ass::Content::Script { bytes, .. } = &content.source.content else { return None; };
@@ -462,16 +460,16 @@ fn publish_restyle(content: &mut Content, id: u64, base_generation: u32, style: 
 /// Begin building an authored `content`'s script for the pick `tone` on a worker, unless one is already
 /// running. FRAME THREAD, under the sidecar lock: it copies one `Arc` and starts a thread, whatever the
 /// size of the file (up to `SIDECAR_MAX_BYTES`); the scan and the copy of the recolour are the worker's.
-fn start_recolour(content: &mut Content, tone: plx_plex::plex::session::SubtitleTone) {
+fn start_recolour(content: &mut Content, picks: super::ass_ink::Picks) {
     let Some(ink) = content.ink.as_mut().filter(|ink| !ink.restyling) else { return };
     let (id, file) = (content.source.id, ink.file.clone());
     ink.restyling = true;
     let started = plx_base::task::spawn_small("sidecar recolour", move || {
-        let wanted: Arc<[u8]> = super::ass_ink::recolour(&file, tone).map_or_else(|| file.clone(), Arc::from);
+        let wanted: Arc<[u8]> = super::ass_ink::recolour(&file, picks).map_or_else(|| file.clone(), Arc::from);
         drop(file);
         let mut st = state();
         if let Some((_, content)) = st.loaded.as_mut() {
-            publish_recolour(content, id, tone, wanted);
+            publish_recolour(content, id, picks, wanted);
         }
         SETTLED.notify_all();
         drop(st);
@@ -488,17 +486,18 @@ fn start_recolour(content: &mut Content, tone: plx_plex::plex::session::Subtitle
 /// the ones the content holds now, so a recolour never undoes a font publication. When the pick leaves
 /// the white styles unchanged `wanted` is the file's own `Arc` and, if that is what the renderer holds
 /// already, only the pick is recorded.
-fn publish_recolour(content: &mut Content, id: u64, tone: plx_plex::plex::session::SubtitleTone, wanted: Arc<[u8]>) {
+fn publish_recolour(content: &mut Content, id: u64, picks: super::ass_ink::Picks, wanted: Arc<[u8]>) {
     let Some(ink) = content.ink.as_mut().filter(|_| content.source.id == id) else { return };
     ink.restyling = false;
-    ink.tone = tone;
+    ink.picks = picks;
     let super::ass::Content::Script { bytes, fonts } = &content.source.content else { return };
-    if Arc::ptr_eq(bytes, &wanted) {
+    if Arc::ptr_eq(bytes, &wanted) && content.source.origin.force_bottom() == picks.force_bottom {
         return;
     }
     content.source = Arc::new(super::ass::Source {
         id, revision: content.source.revision.wrapping_add(1),
-        origin: content.source.origin, content: super::ass::Content::Script { bytes: wanted, fonts: fonts.clone() },
+        origin: super::ass::Origin::Authored { force_bottom: picks.force_bottom },
+        content: super::ass::Content::Script { bytes: wanted, fonts: fonts.clone() },
     });
 }
 
@@ -532,16 +531,16 @@ fn decode(bytes: Vec<u8>, codec: &str) -> Result<Content, Failure> {
         // Validate only the presence of events. libass owns the script grammar, including
         // style/format declarations, overlapping dialogue and vector drawing events.
         let file: Arc<[u8]> = bytes.into();
-        let tone = TextStyle::current().tone;
-        let held = super::ass_ink::recolour(&file, tone).map_or_else(|| file.clone(), Arc::from);
+        let picks: super::ass_ink::Picks = TextStyle::current().into();
+        let held = super::ass_ink::recolour(&file, picks).map_or_else(|| file.clone(), Arc::from);
         return Ok(Content {
             source: Arc::new(super::ass::Source {
-                id: super::ass::next_source_id(), revision: 1, origin: super::ass::Origin::Authored,
+                id: super::ass::next_source_id(), revision: 1, origin: super::ass::Origin::Authored { force_bottom: picks.force_bottom },
                 content: super::ass::Content::Script { bytes: held, fonts: Arc::from([]) },
             }),
             font_generation: None,
             text: None,
-            ink: Some(AuthoredInk { takes_colour: super::ass_ink::takes_colour(&file), file, tone, restyling: false }),
+            ink: Some(AuthoredInk { takes_colour: super::ass_ink::takes_colour(&file), file, picks, restyling: false }),
         });
     }
     // A server conversion or error must not silently turn an ASS selection into plain text.
@@ -652,7 +651,7 @@ mod tests {
             |_, _, _| Some(STYLED_SCRIPT.to_vec()));
         finish_download();
         let first = ass_source(false).expect("native script available");
-        assert_eq!(first.origin, Origin::Authored, "an authored script keeps its own look");
+        assert!(first.origin.is_authored(), "an authored script keeps its own look");
         assert!(ass_source(true).is_none(), "a server burn silences the native script");
         for _seek in 0..3 {
             assert_eq!(notice(), None, "a script has no notice");
@@ -927,7 +926,7 @@ mod tests {
         for codec in ["ass", "SSA"] {
             let content = decode(script.to_vec(), codec).unwrap();
             assert_eq!(script_bytes(&content).as_ref(), script);
-            assert_eq!(content.source.origin, Origin::Authored);
+            assert!(content.source.origin.is_authored());
             assert!(content.text.is_none(), "an authored script is never restyled");
         }
         assert!(decode(b"1\n00:00:01,000 --> 00:00:03,000\nSIGN\n".to_vec(), "ass").is_err(),
@@ -958,16 +957,17 @@ mod tests {
         let white = TextStyle { tone: SubtitleTone::White, ..TextStyle::current() };
         let yellow = TextStyle { tone: SubtitleTone::Yellow, ..white };
         let before = ass_source_styled(false, white).unwrap();
-        assert_eq!(before.origin, Origin::Authored);
+        assert!(before.origin.is_authored());
         let ass::Content::Script { bytes, .. } = &before.content else { panic!() };
         assert_eq!(bytes.as_ref(), file.as_slice(), "white is the file's own ink");
         let during = ass_source_styled(false, yellow).unwrap();
         assert!(Arc::ptr_eq(&before, &during), "the old look is still up when the pick lands: nothing was built inline");
         finish_restyle();
         let after = ass_source_styled(false, yellow).unwrap();
-        assert_eq!((after.id, after.revision, after.origin), (before.id, before.revision.wrapping_add(1), Origin::Authored));
+        assert_eq!((after.id, after.revision), (before.id, before.revision.wrapping_add(1)));
+        assert!(after.origin.is_authored());
         let ass::Content::Script { bytes, .. } = &after.content else { panic!() };
-        assert_eq!(bytes.as_ref(), super::super::ass_ink::recolour(&file, SubtitleTone::Yellow).unwrap().as_slice());
+        assert_eq!(bytes.as_ref(), super::super::ass_ink::recolour(&file, yellow.into()).unwrap().as_slice());
         assert!(Arc::ptr_eq(&after, &ass_source_styled(false, yellow).unwrap()), "once only");
         let grey = TextStyle { tone: SubtitleTone::Silver, ..white };
         let during = ass_source_styled(false, grey).unwrap();

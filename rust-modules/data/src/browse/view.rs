@@ -28,6 +28,9 @@ pub struct ListingSnapshot {
 struct ListingData {
     id: ListingId,
     library_type: super::LibraryType,
+    /// The Folders listing's path below the section root ([`super::FolderCrumb`]), outermost
+    /// first; empty at the root and outside Folders. The screen's Back and header read it.
+    folder_path: Arc<Vec<super::FolderCrumb>>,
     total: i64,
     fetch: SecFetch,
     items: SecItems,
@@ -43,6 +46,8 @@ struct ListingData {
     sort_idx: usize,
     sort_desc: bool,
     genre: Option<Arc<GenreEntry>>,
+    /// The country tag id filter (Home's Vietnamese row), transient like the state it copies.
+    country: Option<String>,
     unwatched: bool,
     membership_stale: bool,
     relist: bool,
@@ -126,6 +131,14 @@ impl ListingSnapshot {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn with_folder_path(mut self, folder_path: Vec<super::FolderCrumb>) -> Self {
+        if let Some(data) = &mut self.data {
+            data.folder_path = Arc::new(folder_path);
+        }
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_page(mut self, start: usize, items: Vec<crate::pms::PmsMovie>) -> Self {
         if let Some(data) = &mut self.data {
             for (offset, item) in items.into_iter().enumerate() {
@@ -183,6 +196,15 @@ impl ListingSnapshot {
         self
     }
 
+    /// A fixture listing with a country filter applied.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_country(mut self, tag: Option<&str>) -> Self {
+        if let Some(data) = &mut self.data {
+            data.country = tag.map(str::to_owned);
+        }
+        self
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn absent() -> Self {
         Self { data: None }
@@ -207,6 +229,7 @@ impl ListingSnapshot {
                     section: 1,
                 },
                 library_type: super::LibraryType::default(),
+                folder_path: Arc::new(Vec::new()),
                 total: items.len() as i64,
                 fetch: SecFetch::Ready,
                 items: SecItems::from_vec(items),
@@ -223,6 +246,7 @@ impl ListingSnapshot {
                 sort_idx: 0,
                 sort_desc: false,
                 genre: None,
+                country: None,
                 unwatched: false,
                 membership_stale: false,
                 relist: false,
@@ -326,6 +350,13 @@ impl<'a> ListingView<'a> {
     pub fn unwatched(self) -> bool {
         self.0.data.as_ref().is_some_and(|s| s.unwatched && s.library_type.filters())
     }
+    /// The country filter AS APPLIED — the tag id, `None` while a type the filters do not
+    /// apply to is listed, as the genre.
+    pub fn country(self) -> Option<&'a str> {
+        let data = self.0.data.as_ref()?;
+        data.library_type.filters().then_some(())?;
+        data.country.as_deref()
+    }
     /// A read-back changed a row this listing's query depends on, so the server would now list
     /// something else. Cleared by the re-query ([`crate::stores::browse::LibraryWork::Requery`]).
     pub fn membership_stale(self) -> bool {
@@ -339,6 +370,18 @@ impl<'a> ListingView<'a> {
     pub fn library_type(self) -> super::LibraryType {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
     }
+    /// The Folders listing's path below the root, outermost first; empty at the root.
+    pub fn folder_path(self) -> &'a [super::FolderCrumb] {
+        self.0.data.as_ref().map_or(&[], |s| &s.folder_path)
+    }
+    /// How deep in the folder tree the listing is: 0 is the section root.
+    pub fn folder_depth(self) -> usize {
+        self.folder_path().len()
+    }
+    /// The name of the folder being browsed, or `None` at the root.
+    pub fn folder_title(self) -> Option<&'a str> {
+        self.folder_path().last().map(|crumb| crumb.title.as_str())
+    }
     /// Is the A-Z LETTERS rail offered? The sort is the listing's Title entry
     /// ([`SortEntry::is_title_order`]: `titleSort` for the section's own listing, the server's declared
     /// composite for seasons and episodes), ascending (the order the counts sum in), and there are
@@ -348,7 +391,9 @@ impl<'a> ListingView<'a> {
     /// only while they describe them ([`Self::letters`]). A value sort has no letters rail, whatever
     /// the letters on hand; its bands are [`Self::bands_available`].
     pub fn rail_available(self) -> bool {
-        self.id().is_some()
+        // A folder listing is in the server's on-disk order: no letters rail lands on it.
+        self.library_type() != super::LibraryType::Folders
+            && self.id().is_some()
             && self
                 .sorts()
                 .get(self.sort_index())
@@ -359,7 +404,8 @@ impl<'a> ListingView<'a> {
     /// (`BandFamily::rail_ready`), and the counts of THIS listing put items in at least two of them
     /// ([`Self::bands`]). The title sort has the letters ([`Self::rail_available`]) and never both.
     pub fn bands_available(self) -> bool {
-        self.id().is_some() && self.bands().is_some_and(|bands| bands.populated() >= 2)
+        self.library_type() != super::LibraryType::Folders
+            && self.id().is_some() && self.bands().is_some_and(|bands| bands.populated() >= 2)
     }
     pub fn letter_start(self, index: usize) -> usize {
         self.letters()
@@ -421,6 +467,7 @@ impl super::BrowseState {
                 .map(|(id, state)| ListingData {
                     id,
                     library_type: state.library_type,
+                    folder_path: Arc::new(state.folder_path.clone()),
                     total: state.total,
                     fetch: state.fetch,
                     items: state.items.clone(),
@@ -432,6 +479,7 @@ impl super::BrowseState {
                     sort_idx: state.sort_idx,
                     sort_desc: state.sort_desc,
                     genre: state.genre.clone(),
+                    country: state.country.clone(),
                     unwatched: state.unwatched,
                     membership_stale: state.membership_stale,
                     relist: state.relist,
@@ -476,6 +524,9 @@ struct DirectoryData {
     live_tv_channels: usize,
     live_tv_source: Option<ServerId>,
     live_tv_pinned: bool,
+    /// Each section's current primary sort term ([`super::BrowseState::section_sorts`]),
+    /// for Home's Movies / TV Shows rows.
+    section_sorts: Vec<(ServerId, i64, String)>,
 }
 
 impl Default for DirectoryData {
@@ -493,6 +544,7 @@ impl Default for DirectoryData {
             live_tv_channels: 0,
             live_tv_source: None,
             live_tv_pinned: true,
+            section_sorts: Vec::new(),
         }
     }
 }
@@ -504,7 +556,7 @@ impl Default for DirectoryData {
 pub struct DirectorySnapshot {
     preferred: [Option<usize>; 2],
     kind_fetch: [SecFetch; 2],
-    stamp: Option<(u32, u32, usize, usize, ServerId)>,
+    stamp: Option<(u32, u32, usize, usize, ServerId, u64)>,
     data: Arc<DirectoryData>,
     /// The first posters in the widest cache the Browse store holds (the current library's listing,
     /// then its shelves, then every other library's), at most [`SAMPLE_POSTERS`], for a page that
@@ -641,12 +693,22 @@ impl Default for DirectorySnapshot {
 
 impl DirectorySnapshot {
     pub fn capture_from(&mut self, state: &mut super::BrowseState, keys: &plx_plex::plex::ClientKeys) {
+        // The sorts ride the stamp: a sort pick in the Library recaptures the directory,
+        // so the next hubs fetch orders Home's Movies / TV Shows rows by it.
+        let section_sorts = state.section_sorts();
+        let sorts_stamp = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            section_sorts.hash(&mut h);
+            h.finish()
+        };
         let stamp = (
             state.table_epoch(),
             state.source_list_gen(),
             state.cur(),
             state.sources().len(),
             keys.current(),
+            sorts_stamp,
         );
         if self.stamp != Some(stamp) {
             self.data = Arc::new(DirectoryData {
@@ -667,6 +729,7 @@ impl DirectorySnapshot {
                 live_tv_channels: state.live_tv_channels,
                 live_tv_source: state.live_tv_source,
                 live_tv_pinned: state.live_tv_pinned,
+                section_sorts,
             });
             self.stamp = Some(stamp);
         }
@@ -698,7 +761,7 @@ impl DirectorySnapshot {
         Self {
             preferred: [None; 2],
             kind_fetch: [fetch; 2],
-            stamp: Some((epoch, 0, 0, 1, sid)),
+            stamp: Some((epoch, 0, 0, 1, sid, 0)),
             data: Arc::new(DirectoryData {
                 sources: vec![(sid, source)],
                 verdicts: Vec::new(),
@@ -712,6 +775,7 @@ impl DirectorySnapshot {
                 live_tv_channels: 0,
                 live_tv_source: None,
                 live_tv_pinned: true,
+            section_sorts: Vec::new(),
             }),
             sample: Vec::new(),
             kind_posters: [None, None],
@@ -813,7 +877,7 @@ impl DirectorySnapshot {
         Self {
             preferred,
             kind_fetch: [SecFetch::Ready; 2],
-            stamp: Some((epoch, 0, current, source_count, ServerId::UNSET)),
+            stamp: Some((epoch, 0, current, source_count, ServerId::UNSET, 0)),
             data: Arc::new(DirectoryData {
                 sources,
                 verdicts: Vec::new(),
@@ -827,6 +891,7 @@ impl DirectorySnapshot {
                 live_tv_channels: 0,
                 live_tv_source: None,
                 live_tv_pinned: true,
+            section_sorts: Vec::new(),
             }),
             sample: Vec::new(),
             kind_posters: [None, None],
@@ -960,6 +1025,11 @@ impl<'a> DirectoryView<'a> {
         self.0.data.live_tv_pinned
     }
     #[allow(dead_code)]
+    /// Each section's current primary sort term, for Home's Movies / TV Shows rows.
+    pub(crate) fn section_sorts(self) -> &'a [(ServerId, i64, String)] {
+        &self.0.data.section_sorts
+    }
+
     pub fn favorite_sections(self) -> &'a [(ServerId, i64, bool)] {
         &self.0.data.favorites
     }

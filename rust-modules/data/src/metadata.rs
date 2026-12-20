@@ -1390,13 +1390,40 @@ pub struct Chapter {
 /// Parse an item's `Chapter[]` into the app's model — the ONE `plex::Chapter` → [`Chapter`] mapping,
 /// shared by the detail parse and the playing-item store (which must agree: the Chapters strip seeks
 /// with these offsets, so two mappings is two chances to disagree about which item they describe).
+/// Repair a chapter title whose UTF-8 bytes were decoded as Latin-1 somewhere
+/// upstream (file chapter tags are the usual source: PMS passes the tag
+/// through, so "Mở Đầu" arrives as "Má»Ÿ Äáº§u" and draws garbled). Only
+/// rewrites when every char fits in a byte, those bytes are valid UTF-8, and
+/// the result actually shrinks — a genuine Latin-1 title like "Café" (bytes
+/// not valid UTF-8) and plain ASCII pass through untouched.
+fn repair_mojibake(title: &str) -> String {
+    if title.is_ascii() || !title.chars().all(|c| (c as u32) < 256) {
+        return title.to_owned();
+    }
+    let bytes: Vec<u8> = title.chars().map(|c| c as u8).collect();
+    if let Ok(fixed) = std::str::from_utf8(&bytes) {
+        if fixed.chars().count() < title.chars().count() {
+            return fixed.to_owned();
+        }
+    }
+    // Chinese chapter tags are usually GBK bytes read as Latin-1 (Vietnamese
+    // UTF-8 titles arrive fine, which is how this was told apart). Decode GBK
+    // only when it is clean: no replacement chars and it actually shrinks.
+    let (fixed, _, had_errors) = encoding_rs::GBK.decode(&bytes);
+    if !had_errors && fixed.chars().count() < title.chars().count()
+        && fixed.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return fixed.into_owned();
+    }
+    title.to_owned()
+}
+
 fn convert_chapters(chapters: &[plx_plex::plex::Chapter]) -> Vec<Chapter> {
     chapters
         .iter()
         .map(|c| Chapter {
             index: c.index,
             start_ms: c.start_time_offset,
-            title: c.tag.clone(),
+            title: repair_mojibake(&c.tag),
             thumb: c.thumb.clone(),
         })
         .collect()
@@ -7493,6 +7520,21 @@ mod alt_runtime_tests {
             assert_eq!(c.len(), 1);
             assert_eq!(c[0].dur_ms, 0, "{kind}: the container's duration is no file's runtime");
         }
+    }
+
+    #[test]
+    fn a_double_encoded_chapter_title_is_repaired() {
+        // "Mở Đầu" with its UTF-8 bytes read as Latin-1, as PMS passes file tags through.
+        let garbled: String = "Mở Đầu".bytes().map(|b| b as char).collect();
+        assert_eq!(repair_mojibake(&garbled), "Mở Đầu");
+        assert_eq!(repair_mojibake("Opening"), "Opening");
+        assert_eq!(repair_mojibake("Café"), "Café", "genuine Latin-1 stays");
+        assert_eq!(repair_mojibake("Mở Đầu"), "Mở Đầu", "already correct stays");
+        // Chinese GBK bytes read as Latin-1.
+        let (gbk, _, _) = encoding_rs::GBK.encode("第一章");
+        let garbled: String = gbk.iter().map(|b| *b as char).collect();
+        assert_eq!(repair_mojibake(&garbled), "第一章");
+        assert_eq!(repair_mojibake("第一章"), "第一章", "correct Chinese stays");
     }
 
     #[test]

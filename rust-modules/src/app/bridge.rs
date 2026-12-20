@@ -3004,9 +3004,10 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         self.retained.chrome.pulse(plx_ui::widgets::TAB_KEY_SCAN);
     }
 
-    /// One frame's scan poll: `true` when Home's lists are owed a refetch
-    /// (the scan commands landed, or the delayed second refetch came due).
-    pub(crate) fn poll_library_scan(&mut self, now: u32) -> bool {
+    /// One frame's scan poll: whether Home's lists are owed a refetch (the
+    /// scan commands landed, or the delayed second refetch came due) and
+    /// whether the notice changed (a frame must be presented for it).
+    pub(crate) fn poll_library_scan(&mut self, now: u32) -> super::library_scan::ScanPoll {
         self.retained.library_scan.poll(now)
     }
 

@@ -100,6 +100,20 @@ pub(crate) struct LibraryScan {
     /// The in-app notice: text + expiry (frame clock, ms). While a scan runs
     /// it reads SCANNING and `poll` keeps pushing the expiry out.
     notice: Option<(&'static str, u32)>,
+    /// The notice text the loop was last told to present. A settled screen
+    /// presents nothing on its own, so a change (scanning -> outcome, outcome
+    /// -> expired) must be reported for the loop to buy a frame with damage;
+    /// without it the outcome pill would wait for the next keypress.
+    notice_presented: Option<&'static str>,
+}
+
+/// One frame's poll answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScanPoll {
+    /// Home's lists are owed a refetch now.
+    pub(crate) refetch_owed: bool,
+    /// The notice to draw changed since the last poll: present a frame.
+    pub(crate) notice_changed: bool,
 }
 
 impl LibraryScan {
@@ -131,9 +145,14 @@ impl LibraryScan {
         }
     }
 
-    /// One frame's look. `true` = Home's lists are owed a refetch now: the
-    /// scan commands just landed, or the delayed second refetch came due.
-    pub(crate) fn poll(&mut self, now: u32) -> bool {
+    /// One frame's look. `now` MUST be the real frame clock: the loop polls
+    /// in its pump phase, before `Frame::now` is stamped in results, so a
+    /// caller passing that field passes 0 — every expiry then lands at
+    /// NOTICE_MS after boot and the draw (real clock) reads the notice as
+    /// long expired. That was the 0.1s flash on the owner's set
+    /// (2026-12-21): "Đang quét" showed for the press frame only and
+    /// "Đã quét xong" never appeared.
+    pub(crate) fn poll(&mut self, now: u32) -> ScanPoll {
         let mut owed = false;
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -154,7 +173,12 @@ impl LibraryScan {
             self.refetch_at = None;
             owed = true;
         }
-        owed
+        let current = self.notice(now);
+        let notice_changed = current != self.notice_presented;
+        if notice_changed {
+            self.notice_presented = current;
+        }
+        ScanPoll { refetch_owed: owed, notice_changed }
     }
 
     fn show(&mut self, message: &'static str, now: u32) {
@@ -201,15 +225,37 @@ mod tests {
     #[test]
     fn a_landed_outcome_owes_a_refetch_now_and_one_more_later() {
         let mut scan = LibraryScan::default();
-        assert!(!scan.poll(1_000), "nothing running, nothing owed");
+        assert!(!scan.poll(1_000).refetch_owed, "nothing running, nothing owed");
         let (tx, rx) = std::sync::mpsc::channel();
         scan.pending = Some(rx);
-        assert!(!scan.poll(1_000), "still scanning");
+        assert!(!scan.poll(1_000).refetch_owed, "still scanning");
         tx.send(Outcome { accepted: 2, refused: 0, failed: 0 }).unwrap();
-        assert!(scan.poll(2_000), "the commands landed: reload Home");
-        assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS - 1), "the second refetch waits");
-        assert!(scan.poll(2_000 + RESCAN_REFETCH_MS), "and then comes due once");
-        assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS + 1), "once only");
+        assert!(scan.poll(2_000).refetch_owed, "the commands landed: reload Home");
+        assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS - 1).refetch_owed, "the second refetch waits");
+        assert!(scan.poll(2_000 + RESCAN_REFETCH_MS).refetch_owed, "and then comes due once");
+        assert!(!scan.poll(2_000 + RESCAN_REFETCH_MS + 1).refetch_owed, "once only");
+    }
+    #[test]
+    fn scanning_notice_stays_the_whole_scan_and_each_change_asks_for_a_frame() {
+        let mut scan = LibraryScan::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        scan.pending = Some(rx);
+        // A scan far longer than NOTICE_MS: every poll re-arms the expiry, so
+        // the pill never lapses mid-scan, and no frame is owed while the text
+        // stands (the presented buffer already shows it).
+        assert!(scan.poll(60_000).notice_changed, "scanning appears: present");
+        for t in [64_000, 90_000, 600_000] {
+            assert!(!scan.poll(t).notice_changed, "same text at {t}: no frame owed");
+            assert_eq!(scan.notice(t), Some(SCANNING), "still up at {t}");
+        }
+        tx.send(Outcome { accepted: 1, refused: 0, failed: 0 }).unwrap();
+        let landed = scan.poll(601_000);
+        assert!(landed.refetch_owed && landed.notice_changed, "outcome replaces scanning: present");
+        assert_eq!(scan.notice(601_000 + NOTICE_MS - 1), Some("Đã quét xong"));
+        assert!(!scan.poll(601_000 + NOTICE_MS - 1).notice_changed);
+        assert!(scan.poll(601_000 + NOTICE_MS).notice_changed, "expiry clears it: present");
+        assert_eq!(scan.notice(601_000 + NOTICE_MS), None);
+        assert!(!scan.poll(601_000 + NOTICE_MS + 1).notice_changed, "once only");
     }
 }
 

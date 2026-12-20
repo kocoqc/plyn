@@ -99,6 +99,10 @@ All optional numeric fields must be treated as absent-able in the C parser (defa
 The Library screen's surface. Everything here was probed against the live server; the OpenAPI
 spec's "Media Queries" section documents the full query language.
 
+- **Library scan:** `GET /library/sections/{key}/refresh` queues a scan of that library
+  (asynchronous server-side; 2xx = accepted). Server-admin token only: a managed/guest
+  profile or a friend's share gets 401/403. The strip's scan mark sends it for every
+  section `GET /library/sections` lists (`Client::refresh_section`).
 - **Browse views menu:** `GET /library/sections/{key}` → `viewGroup:"secondary"` + `Directory[]`
   of relative keys (`all`, `unwatched`, `recentlyAdded`, `genre`, `year`, `decade`, `collection`,
   `firstCharacter`, `folder`, …). All are canned queries over `/all` — the client synthesizes

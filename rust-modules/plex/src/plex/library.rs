@@ -83,6 +83,15 @@ impl Client {
         self.get_json("/library/sections")
     }
 
+    /// GET /library/sections/{key}/refresh — ask PMS to scan that library now.
+    /// The scan itself runs asynchronously on the server; a 2xx only says the
+    /// command was accepted. Status preserved: 401/403 is a profile without
+    /// server-admin rights (a managed/guest profile, or a friend's share),
+    /// `None` is no answer at all.
+    pub fn refresh_section(&self, section_key: i64) -> Option<i32> {
+        self.get_status(&format!("/library/sections/{section_key}/refresh"))
+    }
+
     /// GET / — what this server calls itself (`friendlyName`), or `None` when it did not answer
     /// or answered with no name. The Sources list heads each server's group with it, which is the
     /// only place in the app a MACHINE is named.
@@ -1035,5 +1044,45 @@ mod tests {
         );
         assert_eq!(guid_type("plex://artist/abc"), None);
         assert_eq!(guid_type(""), None);
+    }
+
+    /// The library-scan command's wire shape: `GET /library/sections/{id}/refresh`
+    /// with the client's token, status preserved (403 = not the server admin).
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn refresh_section_sends_the_scan_command_and_keeps_the_status() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut requests, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(5));
+            while requests.len() < 2 && Instant::now() < deadline {
+                let Ok((mut socket, _)) = plx_base::testnet::accept(&listener) else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = [0; 8192];
+                let n = socket.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let status = if requests.is_empty() { "200 OK" } else { "403 Forbidden" };
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                requests.push(request.lines().next().unwrap_or("").to_owned());
+            }
+            requests
+        });
+        let client = Client::new(
+            crate::plex::ServerId::UNSET, "fixture",
+            crate::plex::Origin::http("127.0.0.1", port as i32), "synthetic-token", "cid",
+        );
+        assert_eq!(client.refresh_section(2), Some(200));
+        assert_eq!(client.refresh_section(3), Some(403));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests[0].starts_with("GET /library/sections/2/refresh?"), "{}", requests[0]);
+        assert!(requests[1].starts_with("GET /library/sections/3/refresh?"), "{}", requests[1]);
+        assert!(requests.iter().all(|line| line.contains("X-Plex-Token=synthetic-token")), "{requests:?}");
     }
 }

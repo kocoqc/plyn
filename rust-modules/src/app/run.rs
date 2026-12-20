@@ -179,8 +179,19 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         self.clock_notice.poll();
         self.server_security_notice.poll(fr.now, matches!(app.route(), AppArg::Player));
         // A landed library scan owes Home a refetch (and one more, delayed, for
-        // the items PMS finishes scanning after the first read).
-        if app.runtime.bridge(&mut app.bridge).poll_library_scan(fr.now) {
+        // the items PMS finishes scanning after the first read). The poll reads
+        // `clock::now()`, NOT `fr.now`: pump runs before results stamps the
+        // frame, so `fr.now` is still 0 here — polling with it set every notice
+        // expiry to NOTICE_MS after boot, the draw read it as long expired, and
+        // on the owner's set "Đang quét" flashed for one frame while
+        // "Đã quét xong" never appeared (2026-12-21). A notice change also
+        // damages the surface, or a settled screen would never present it.
+        let scan_poll = app.runtime.bridge(&mut app.bridge).poll_library_scan(clock::now());
+        if scan_poll.notice_changed {
+            app.pages.present.note_in_scope(plx_machine::present::Scope::Surface,
+                plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle));
+        }
+        if scan_poll.refetch_owed {
             super::bridge::execute_endpoint_outcomes(
                 &mut app.pages,
                 app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,

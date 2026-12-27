@@ -974,6 +974,7 @@ pub(crate) fn commit_track(
         TrackCommit::SubtitleOutlineTone(tone) => plx_media::route::select_subtitle_outline_tone(tone, None),
         TrackCommit::SubtitleOutlineWidth(width) => plx_media::route::select_subtitle_outline_width(width, None),
         TrackCommit::SubtitleForceBottom(force) => plx_media::route::select_subtitle_force_bottom(force, None),
+        TrackCommit::HdrOverlayBrightness(hdr) => plx_media::route::select_hdr_overlay_brightness(hdr, None),
         TrackCommit::SubtitleOffset(offset) => {
             plx_media::player::set_subtitle_offset(offset);
             plx_media::route::persist_subtitle_offset(ps, offset);

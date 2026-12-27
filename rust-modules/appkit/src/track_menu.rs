@@ -120,7 +120,7 @@
 //! single track stays open, and popping it lands on that track's direct row.
 use plx_data::metadata;
 use plx_data::metadata::sub_layout::{self, LangId, OtherLang, RowTarget, SubModel, SubRow};
-use plx_plex::plex::session::{SubtitleFont, SubtitleForceBottom, SubtitlePosition, SubtitleSize, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
+use plx_plex::plex::session::{HdrOverlayBrightness, SubtitleFont, SubtitleForceBottom, SubtitlePosition, SubtitleSize, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitleTone};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::geom::IndexElem;
 use plx_machine::machine::{Canon, GroupId};
@@ -220,10 +220,13 @@ pub enum StyleField {
     Outline,
     OutlineWidth,
     ForceBottom,
+    /// HDR overlay brightness — not a caption field, but adjusted over the playing film
+    /// from this same page, reusing the one `HdrOverlayBrightness` preference.
+    HdrBrightness,
 }
 
 impl StyleField {
-    pub const ALL: [StyleField; 7] = [
+    pub const ALL: [StyleField; 8] = [
         StyleField::Size,
         StyleField::Position,
         StyleField::Color,
@@ -231,6 +234,7 @@ impl StyleField {
         StyleField::Outline,
         StyleField::OutlineWidth,
         StyleField::ForceBottom,
+        StyleField::HdrBrightness,
     ];
 
     fn ordinal(self) -> u32 {
@@ -247,6 +251,7 @@ impl StyleField {
             Self::Outline => "outline",
             Self::OutlineWidth => "outline_width",
             Self::ForceBottom => "force_bottom",
+            Self::HdrBrightness => "hdr_brightness",
         }
     }
 
@@ -260,6 +265,7 @@ impl StyleField {
             Self::Outline => msg::widgets_tracks_outline(),
             Self::OutlineWidth => msg::widgets_tracks_outline_width(),
             Self::ForceBottom => msg::widgets_tracks_force_bottom(),
+            Self::HdrBrightness => msg::settings_playback_hdr_overlay(),
         }
     }
 
@@ -275,6 +281,8 @@ impl StyleField {
             // every half unit from no outline to the widest
             Self::OutlineWidth => (SubtitleOutlineWidth::MAX_HALVES + 1) as usize,
             Self::ForceBottom => SubtitleForceBottom::LADDER.len(),
+            // every 5% from 0 to 100
+            Self::HdrBrightness => (100 / HdrOverlayBrightness::STEP + 1) as usize,
         }
     }
 
@@ -288,6 +296,7 @@ impl StyleField {
             Self::Outline => subtitle_outline_tone_label(SubtitleOutlineTone::from_index(i as u8)).into(),
             Self::OutlineWidth => subtitle_outline_width_label(SubtitleOutlineWidth::from_halves(i as u16)),
             Self::ForceBottom => subtitle_force_bottom_label(SubtitleForceBottom::from_index(i as u8)).into(),
+            Self::HdrBrightness => format!("{}%", i as u16 * HdrOverlayBrightness::STEP as u16),
         }
     }
 }
@@ -603,6 +612,8 @@ pub struct TrackCore {
     outline_width: SubtitleOutlineWidth,
     /// The force-to-bottom pick the Style row reads out and checks.
     force_bottom: SubtitleForceBottom,
+    /// The HDR overlay brightness the Style row reads out — seeded from the live preference.
+    hdr_brightness: HdrOverlayBrightness,
     /// What the television's own face draws, as the host captured it
     /// (`plx_media::player::text_style::system_face_letters`): what the font note says of LG Display.
     /// `None` says nothing of that face.
@@ -749,6 +760,9 @@ pub enum TrackCommit {
     SubtitleOutlineWidth(SubtitleOutlineWidth),
     /// Force subtitles to the bottom (`route::select_subtitle_force_bottom`).
     SubtitleForceBottom(SubtitleForceBottom),
+    /// HDR overlay brightness, stepped on the Style page (`route::select_hdr_overlay_brightness`:
+    /// the same optimistic live write the Settings picker uses, no second state).
+    HdrOverlayBrightness(HdrOverlayBrightness),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -1179,6 +1193,7 @@ impl TrackCore {
             StyleField::Outline => self.outline_tone.index() as usize,
             StyleField::OutlineWidth => self.outline_width.halves() as usize,
             StyleField::ForceBottom => self.force_bottom.index() as usize,
+            StyleField::HdrBrightness => (self.hdr_brightness.percent() / HdrOverlayBrightness::STEP as i64) as usize,
         }
     }
 
@@ -1190,6 +1205,7 @@ impl TrackCore {
             // these over the film and reads how far they have moved it, not a named rung
             StyleField::Size => subtitle_size_percent_label(self.size),
             StyleField::Position => subtitle_gap_percent_label(self.position),
+            StyleField::HdrBrightness => format!("{}%", self.hdr_brightness.percent()),
             StyleField::Color | StyleField::Font | StyleField::Outline | StyleField::OutlineWidth | StyleField::ForceBottom => {
                 field.rung_label(self.current_rung(field))
             }
@@ -1206,7 +1222,7 @@ impl TrackCore {
             StyleField::Outline | StyleField::OutlineWidth => self.renderer == SubRenderer::Image,
             // Force-to-bottom reaches every renderer the client draws (text, styled, image);
             // a burned-in subtitle is not this panel's to move and shows no Style page lock.
-            StyleField::Color | StyleField::ForceBottom => false,
+            StyleField::Color | StyleField::ForceBottom | StyleField::HdrBrightness => false,
         }
     }
 
@@ -1673,6 +1689,7 @@ impl TrackMenuState {
             outline_tone: plx_media::route::subtitle_outline_tone(),
             outline_width: plx_media::route::subtitle_outline_width(),
             force_bottom: plx_media::route::subtitle_force_bottom(),
+            hdr_brightness: plx_media::route::hdr_overlay_brightness(),
             system_face,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -2141,6 +2158,14 @@ impl TrackMenuState {
                 self.force_bottom = force;
                 TrackCommit::SubtitleForceBottom(force)
             }
+            StyleField::HdrBrightness => {
+                let hdr = self.hdr_brightness.stepped((by * HdrOverlayBrightness::STEP as i32) as i8);
+                if hdr == self.hdr_brightness {
+                    return TrackOk::Inert;
+                }
+                self.hdr_brightness = hdr;
+                TrackCommit::HdrOverlayBrightness(hdr)
+            }
         };
         // the row reads out its new value: refreshed in place, scroll and focus kept
         if self.menu.top().is_some() {
@@ -2208,6 +2233,14 @@ impl TrackMenuState {
                 }
                 self.force_bottom = force;
                 TrackCommit::SubtitleForceBottom(force)
+            }
+            StyleField::HdrBrightness => {
+                let hdr = HdrOverlayBrightness::new((rung * HdrOverlayBrightness::STEP as usize) as u8);
+                if hdr == self.hdr_brightness {
+                    return TrackOk::Inert;
+                }
+                self.hdr_brightness = hdr;
+                TrackCommit::HdrOverlayBrightness(hdr)
             }
         };
         // the page's checkmark moves: refreshed in place, scroll and focus kept
@@ -5653,6 +5686,7 @@ mod focus_tests {
             outline_tone: SubtitleOutlineTone::Black,
             outline_width: SubtitleOutlineWidth::DEFAULT,
             force_bottom: SubtitleForceBottom::Off,
+            hdr_brightness: HdrOverlayBrightness::default(),
             system_face: None,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -6231,6 +6265,8 @@ mod style_page_tests {
     #[test]
     fn left_and_right_step_each_style_field_in_place_and_commit_live() {
         let _g = plx_base::testlock::serial();
+        let previous_hdr = plx_media::route::hdr_overlay_brightness();
+        plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(75));
         let (mut menu, ps, store) = open_text();
         focus_id(&mut menu, TrackRow::Style);
         menu.on_ok(store.view());
@@ -6277,6 +6313,35 @@ mod style_page_tests {
         assert_eq!(step(&mut menu, Event::Back), TrackOk::Navigated);
         assert_eq!(menu.page_path(), Vec::<TrackPage>::new());
         assert_eq!(menu.selected_id(), Some(TrackRow::Style));
+        plx_media::route::restore_hdr_overlay_brightness(previous_hdr);
+        teardown(&ps);
+    }
+
+    /// **HDR overlay brightness steps from the Style page** in 5% steps, committing the same
+    /// preference the Settings picker writes, and stops inert at both ends.
+    #[test]
+    fn hdr_brightness_steps_by_five_from_the_style_page() {
+        let _g = plx_base::testlock::serial();
+        let previous_hdr = plx_media::route::hdr_overlay_brightness();
+        plx_media::route::restore_hdr_overlay_brightness(HdrOverlayBrightness(75));
+        let (mut menu, ps, store) = open_text();
+        focus_id(&mut menu, TrackRow::Style);
+        menu.on_ok(store.view());
+        focus_id(&mut menu, TrackRow::OpenField(StyleField::HdrBrightness));
+        assert_eq!(row_of(&menu, TrackRow::OpenField(StyleField::HdrBrightness)).value, Some("75%".to_string()));
+        assert_eq!(
+            menu.step(&ps, store.view(), Event::Right(None)),
+            TrackOk::Commit { commit: TrackCommit::HdrOverlayBrightness(HdrOverlayBrightness(80)), keep_open: true }
+        );
+        assert_eq!(
+            menu.step(&ps, store.view(), Event::Left),
+            TrackOk::Commit { commit: TrackCommit::HdrOverlayBrightness(HdrOverlayBrightness(75)), keep_open: true }
+        );
+        menu.hdr_brightness = HdrOverlayBrightness(100);
+        assert_eq!(menu.step(&ps, store.view(), Event::Right(None)), TrackOk::Inert, "100% is the top");
+        menu.hdr_brightness = HdrOverlayBrightness(0);
+        assert_eq!(menu.step(&ps, store.view(), Event::Left), TrackOk::Inert, "0% is the bottom");
+        plx_media::route::restore_hdr_overlay_brightness(previous_hdr);
         teardown(&ps);
     }
 

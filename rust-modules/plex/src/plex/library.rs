@@ -54,11 +54,42 @@ fn sidecar_key_allowed(key: &str) -> bool {
         && ext.len() <= 10 && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// The path of [`Client::section_items_query`]: the flat `/all` listing with its sort and
+/// filter terms, or the folder endpoint for one folder level (`parent` only below the root).
+/// The paging window rides both, Start and Size together.
+fn section_items_path(q: &SectionQuery) -> String {
+    if let Some(parent) = q.folder_parent {
+        let mut b = QueryBuilder::new(format!("/library/sections/{}/folder", q.section_key));
+        if let Some(parent) = parent {
+            b = b.str("parent", parent);
+        }
+        return paged_path(&b.build(), PageReq::window(q.start, q.size));
+    }
+    let mut b = QueryBuilder::new(format!("/library/sections/{}/all", q.section_key));
+    if q.include_meta {
+        b = b.int("includeMeta", 1);
+    }
+    b = b.opt_str("sort", q.sort);
+    for (k, v) in q.filters {
+        b = b.str(k, v);
+    }
+    paged_path(&b.build(), PageReq::window(q.start, q.size))
+}
+
 impl Client {
     /// GET /library/sections (D-3: spec-canonical is /library/sections/all; keep the
     /// known-working bare path). Read `.directory[]` for {kind, key}.
     pub fn sections(&self) -> Option<MediaContainer> {
         self.get_json("/library/sections")
+    }
+
+    /// GET /library/sections/{key}/refresh — ask PMS to scan that library now.
+    /// The scan itself runs asynchronously on the server; a 2xx only says the
+    /// command was accepted. Status preserved: 401/403 is a profile without
+    /// server-admin rights (a managed/guest profile, or a friend's share),
+    /// `None` is no answer at all.
+    pub fn refresh_section(&self, section_key: i64) -> Option<i32> {
+        self.get_status(&format!("/library/sections/{section_key}/refresh"))
     }
 
     /// GET / — what this server calls itself (`friendlyName`), or `None` when it did not answer
@@ -149,16 +180,7 @@ impl Client {
     /// `GET /library/sections/{k}/all?includeMeta=1&sort=…&genre=…` plus the paging window
     /// → `.metadata[]` + `total_size` (+ `.meta` when `include_meta`).
     pub fn section_items_query(&self, q: &SectionQuery) -> Option<MediaContainer> {
-        let mut b = QueryBuilder::new(format!("/library/sections/{}/all", q.section_key));
-        if q.include_meta {
-            b = b.int("includeMeta", 1);
-        }
-        b = b.opt_str("sort", q.sort);
-        for (k, v) in q.filters {
-            b = b.str(k, v);
-        }
-        let path = paged_path(&b.build(), PageReq::window(q.start, q.size));
-        self.get_json(&path)
+        self.get_json(&section_items_path(q))
     }
 
     /// GET /library/sections/{key}/{directory} — a secondary directory: the filter value
@@ -625,6 +647,27 @@ mod tests {
         pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
     }
 
+    /// The Folders listing asks the folder endpoint, never `/all`: the root without a `parent`,
+    /// a subfolder with the `parent` value its row's key carried (encoded), the paging window
+    /// on both, and no sort/filter/includeMeta term the endpoint does not take.
+    #[test]
+    fn a_folder_page_asks_the_folder_endpoint_with_its_parent() {
+        let filters = terms(&[("unwatched", "1")]);
+        let root = SectionQuery {
+            section_key: 2, sort: "titleSort", filters: &filters, start: 0, size: 60,
+            include_meta: true, folder_parent: Some(None),
+        };
+        assert_eq!(section_items_path(&root),
+            "/library/sections/2/folder?X-Plex-Container-Start=0&X-Plex-Container-Size=60");
+        let sub = SectionQuery { start: 60, folder_parent: Some(Some("12345")), ..root };
+        assert_eq!(section_items_path(&sub),
+            "/library/sections/2/folder?parent=12345&X-Plex-Container-Start=60&X-Plex-Container-Size=60");
+        let flat = SectionQuery { folder_parent: None, ..root };
+        assert_eq!(section_items_path(&flat),
+            "/library/sections/2/all?includeMeta=1&sort=titleSort&unwatched=1\
+             &X-Plex-Container-Start=0&X-Plex-Container-Size=60");
+    }
+
     /// `skipRefresh` is how a background read tells PMS not to run its synchronous refresh (the spec's
     /// default does), so the batched read of many keys and the background single-key read both carry
     /// it, with the batched read's trims kept; the detail read, which a viewer asked for, does not.
@@ -1001,5 +1044,45 @@ mod tests {
         );
         assert_eq!(guid_type("plex://artist/abc"), None);
         assert_eq!(guid_type(""), None);
+    }
+
+    /// The library-scan command's wire shape: `GET /library/sections/{id}/refresh`
+    /// with the client's token, status preserved (403 = not the server admin).
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn refresh_section_sends_the_scan_command_and_keeps_the_status() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut requests, deadline) = (Vec::new(), Instant::now() + Duration::from_secs(5));
+            while requests.len() < 2 && Instant::now() < deadline {
+                let Ok((mut socket, _)) = plx_base::testnet::accept(&listener) else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = [0; 8192];
+                let n = socket.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let status = if requests.is_empty() { "200 OK" } else { "403 Forbidden" };
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                requests.push(request.lines().next().unwrap_or("").to_owned());
+            }
+            requests
+        });
+        let client = Client::new(
+            crate::plex::ServerId::UNSET, "fixture",
+            crate::plex::Origin::http("127.0.0.1", port as i32), "synthetic-token", "cid",
+        );
+        assert_eq!(client.refresh_section(2), Some(200));
+        assert_eq!(client.refresh_section(3), Some(403));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(requests[0].starts_with("GET /library/sections/2/refresh?"), "{}", requests[0]);
+        assert!(requests[1].starts_with("GET /library/sections/3/refresh?"), "{}", requests[1]);
+        assert!(requests.iter().all(|line| line.contains("X-Plex-Token=synthetic-token")), "{requests:?}");
     }
 }

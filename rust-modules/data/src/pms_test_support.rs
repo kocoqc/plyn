@@ -118,6 +118,7 @@ pub(super) fn land(state: &PmsState, adapter: &PmsAdapter, slot: u16, build: Opt
             client: None,
             token_gen: 0,
             build,
+            partial: false,
         });
 }
 

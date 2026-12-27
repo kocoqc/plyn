@@ -786,6 +786,7 @@ name = "plx_data"
 version = "0.0.0"
 dependencies = [
  "ed25519-compact",
+ "encoding_rs",
  "plx_base",
  "plx_data",
  "plx_machine",

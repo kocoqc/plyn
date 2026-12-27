@@ -1,5 +1,5 @@
 use super::*;
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleFont, SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 const ZW: char = '\u{200B}';
 
@@ -473,6 +473,73 @@ fn header_matches_the_plan() {
     );
     assert!(h.contains("Style: An8,PlxSubs,51.49,&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,0,0,0,0,100,100,0,0,1,2,0,8,580,580,100,-1"));
     assert!(h.contains(",0,0,1,2,0,5,580,580,0,-1\n"), "Middle ignores MarginV");
+}
+
+#[test]
+fn roboto_header_stretches_glyphs_ten_percent_wider() {
+    let roboto = header(&TextStyle { font: SubtitleFont::Roboto, ..TextStyle::default() });
+    for line in style_lines(&roboto) {
+        assert!(line.contains(",Roboto,"), "{line}");
+        assert!(line.contains(",0,0,0,0,110,100,0,0,1,"), "ScaleX 110, ScaleY 100: {line}");
+    }
+    for font in [SubtitleFont::BeVietnamPro, SubtitleFont::Montserrat, SubtitleFont::Nunito] {
+        for line in style_lines(&header(&TextStyle { font, ..TextStyle::default() })) {
+            assert!(line.contains(",100,100,0,0,1,"), "{font:?} unchanged: {line}");
+        }
+    }
+}
+
+/// The outline picks are the header's `OutlineColour` and `Outline` width on every style; the
+/// defaults (black at 85%, width 2) are byte for byte the header every build before them drew
+/// (`header_matches_the_plan`), and width 0 is no outline.
+#[test]
+fn header_outline_follows_the_outline_picks() {
+    let red_thin = header(&TextStyle {
+        outline_tone: SubtitleOutlineTone::Red,
+        outline_width: SubtitleOutlineWidth::from_halves(1),
+        ..TextStyle::default()
+    });
+    for line in style_lines(&red_thin) {
+        assert!(line.contains(",&H001A1AE6,&HFF000000,"), "red opaque outline: {line}");
+        assert!(line.contains(",1,0.5,0,"), "BorderStyle 1, Outline 0.5, Shadow 0: {line}");
+    }
+    let none = header(&TextStyle { outline_width: SubtitleOutlineWidth::from_halves(0), ..TextStyle::default() });
+    for line in style_lines(&none) {
+        assert!(line.contains(",1,0,0,"), "no outline: {line}");
+    }
+    let white_thick = header(&TextStyle {
+        outline_tone: SubtitleOutlineTone::White,
+        outline_width: SubtitleOutlineWidth::from_halves(12),
+        ..TextStyle::default()
+    });
+    for line in style_lines(&white_thick) {
+        assert!(line.contains(",&H00FFFFFF,&HFF000000,"), "white outline: {line}");
+        assert!(line.contains(",1,6,0,"), "the thickest outline: {line}");
+    }
+}
+
+/// Force-to-bottom: the middle and top styles draw on the bottom row of their column at the
+/// bottom margin, so an `{\\an8}` cue (style An8) and a WebVTT `line:0` cue land at the
+/// bottom; the bottom styles are unchanged, and off is byte for byte the old header.
+#[test]
+fn header_force_bottom_moves_middle_and_top_styles_to_the_bottom_row() {
+    let forced = header(&TextStyle { force_bottom: true, ..TextStyle::default() });
+    for (name, placed) in [("An4", 1), ("An5", 2), ("An6", 3), ("An7", 1), ("An8", 2), ("An9", 3)] {
+        let line = forced.lines().find(|l| l.starts_with(&format!("Style: {name},"))).unwrap();
+        let fields: Vec<&str> = line.trim_start_matches("Style: ").split(',').collect();
+        assert_eq!(fields[18], placed.to_string(), "{name} Alignment: {line}");
+        assert_eq!(fields[21], "97", "{name} MarginV is the bottom margin: {line}");
+    }
+    let plain = header(&TextStyle::default());
+    for name in ["Default", "An1", "An3"] {
+        let line = |h: &str| h.lines().find(|l| l.starts_with(&format!("Style: {name},"))).unwrap().to_string();
+        assert_eq!(line(&forced), line(&plain), "{name} is already bottom");
+    }
+    // The conversion is pick-independent: the cue still names An8, the header places it.
+    let cue = convert("{\\an8}Sign", TextDialect::Srt).unwrap();
+    assert_eq!(cue.align, 8);
+    let vtt = script_from_vtt("WEBVTT\n\n00:01.000 --> 00:02.000 line:0\nTop\n");
+    assert!(vtt.events.contains(",An8,"), "{}", vtt.events);
 }
 
 #[test]

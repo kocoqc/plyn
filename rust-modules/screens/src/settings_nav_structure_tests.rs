@@ -353,10 +353,12 @@ fn assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
 /// `RouteSurface::request` queues the destination's default first-row seat BEFORE that mount runs;
 /// queued after, it put every one of them back on the first row. Each row stores the LAST line of
 /// its ladder, so a first-row seat is a red row:
-/// Video & playback (Quality, Direct play, Dolby Vision, Playback engine, HDR overlay, Next episode, Continue Watching,
+/// Video & playback (Quality, Direct play, Dolby Vision, Playback engine, Next episode, Continue Watching,
 /// Skip interval, Instant D-pad seeking), Audio & subtitles (Audio language, Subtitle mode, Subtitle language,
 /// Forced subtitles; the Style group's one row, Style editor, opens a full-screen page, not a picker), the Settings root (Language). The Interface
-/// resolution picker is not in the table: its row exists only where the platform offers it.
+/// resolution picker is not in the table: its row exists only where the platform offers it. Neither is
+/// HDR overlay: it is a one-row stepper, so its checked line is always line 0 and this table cannot
+/// tell a seated stepper from an unseated page.
 #[test]
 fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     use plx_media::route as r;
@@ -365,6 +367,9 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     let _sess = seated_scratch_session("nav-structure-checked-lines");
 
     // Playback: the live setting each picker reads, set to the last line of its ladder.
+    // HDR overlay is not a ladder any more: it is a one-row stepper, always line 0, so it
+    // sits out this table (its own test is the picker's HDR stepper test) while its cell
+    // is still captured and restored with the rest.
     let _cells = PlaybackCells::capture();
     let quality = *r::available_quality_ladder().last().expect("a quality ladder");
     let ladder_last = |len: usize| (len - 1) as u32;
@@ -374,7 +379,6 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     r::restore_subtitle_position(*ses::SubtitlePosition::LADDER.last().unwrap());
     plx_media::player::restore_subtitle_tone(*ses::SubtitleTone::LADDER.last().unwrap());
     r::restore_subtitle_font(*ses::SubtitleFont::LADDER.last().unwrap());
-    r::restore_hdr_overlay_brightness(*ses::HdrOverlayBrightness::LADDER.last().unwrap());
     r::restore_next_episode_mode(*ses::NextEpisodeMode::LADDER.last().unwrap());
     r::restore_deck_press(*ses::DeckPress::LADDER.last().unwrap());
     r::restore_skip_interval(*ses::SkipInterval::LADDER.last().unwrap());
@@ -385,7 +389,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     let captured = ses::ProfilePrefs {
         playback_quality: Some(quality), direct_play_mode: Some(r::DirectPlayMode::Disabled),
         subtitle_size: ses::SubtitleSize::LADDER.last().copied(), subtitle_position: ses::SubtitlePosition::LADDER.last().copied(),
-        subtitle_tone: ses::SubtitleTone::LADDER.last().copied(), hdr_overlay_brightness: ses::HdrOverlayBrightness::LADDER.last().copied(),
+        subtitle_tone: ses::SubtitleTone::LADDER.last().copied(), hdr_overlay_brightness: Some(ses::HdrOverlayBrightness(50)),
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
         skip_interval: ses::SkipInterval::LADDER.last().copied(), instant_dpad_seeking: ses::InstantDpadSeeking::LADDER.last().copied(),
         remote_control: ses::RemoteControl::LADDER.last().copied(),
@@ -395,7 +399,6 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     let lines = |kind: PickerKind| match kind {
         PickerKind::Quality => ladder_last(r::available_quality_ladder().len()),
         PickerKind::DirectPlay => 2,
-        PickerKind::HdrOverlay => ladder_last(ses::HdrOverlayBrightness::LADDER.len()),
         PickerKind::NextEpisode => ladder_last(ses::NextEpisodeMode::LADDER.len()),
         PickerKind::DeckPress => ladder_last(ses::DeckPress::LADDER.len()),
         PickerKind::SkipInterval => ladder_last(ses::SkipInterval::LADDER.len()),
@@ -410,6 +413,9 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     assert_eq!(playback.iter().filter(|(_, d)| *d == SettingsPage::PlayerHud).count(), 1, "the Player HUD row is the one that is not a picker");
     for &(row, dest) in playback.iter().filter(|(_, d)| *d != SettingsPage::PlayerHud) {
         let SettingsPage::Picker(kind) = dest else { panic!("a Playback row pushes a picker: {dest:?}") };
+        if kind == PickerKind::HdrOverlay {
+            continue; // A one-row stepper, always line 0: the generic checked-line table cannot tell it from an unseated page.
+        }
         assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
             &format!("playback {kind:?}"), &|| {
                 let (d, mut rig, id) = consent_opened(SettingsPage::Playback);

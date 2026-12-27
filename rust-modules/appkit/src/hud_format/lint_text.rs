@@ -1017,7 +1017,7 @@ pub(super) const INVALID: &[InvalidCase] = &[
     InvalidCase {
         name: "a button wider than the fixed-width vstack it lives in",
         code: "HUD-E0601",
-        pointer: "/layout/block/3/cells/0/rect/cells/1/vstack/cells/1/actions/items/0",
+        pointer: "/layout/block/4/cells/0/rect/cells/1/vstack/cells/1/actions/items/0",
         base: Base::Classic,
         edits: BUTTON_IN_NARROW_VSTACK,
         langs: &[],
@@ -1386,7 +1386,7 @@ mod tests {
         );
     }
 
-    const BUTTON: &str = "/layout/block/3/cells/0/rect/cells/1/vstack/cells/1/actions/items/0";
+    const BUTTON: &str = "/layout/block/4/cells/0/rect/cells/1/vstack/cells/1/actions/items/0";
 
     /// The label-sized control in a narrow vstack, in English: what the finding reports.
     #[test]

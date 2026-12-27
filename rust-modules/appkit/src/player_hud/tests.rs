@@ -365,18 +365,16 @@ fn the_control_row_gap_is_the_shared_control_gap() {
     assert_eq!(ctrl_row_w(), 3.0 * BTN_S + 2.0 * 20.0);
 }
 
-/// **The bottom tabs are one run `space::SM` apart**, read off the compile's tab pills; with no chapters
-/// there is one pill, at the same place, and no second.
+/// **Classic's bottom tab row is the Chapters pill alone** (Info folded into More), read off the compile's
+/// tab pills: with chapters it stands at the row's start, and with none there is no pill at all.
 #[test]
-fn the_bottom_tabs_stand_one_sm_apart_and_are_drawn_where_they_are_hit() {
+fn the_bottom_tab_row_is_the_chapters_pill_alone() {
     let compiled = super::loaded::classic_for_test();
-    let two = geometry(&compiled, 0, ControlSlot::Discs(Controls::NONE), true, false).tabs;
-    let (info, chapters) = (two[0].expect("Info"), two[1].expect("Chapters"));
-    assert_eq!(info.x, SB_X);
-    assert_eq!(chapters.x - (info.x + info.w), theme::space::SM);
-    let one = geometry(&compiled, 0, ControlSlot::Discs(Controls::NONE), false, false).tabs;
-    assert_eq!(one[0], Some(info), "with no chapters there is one pill, at the same place");
-    assert_eq!(one[1], None, "…and no second");
+    let with = geometry(&compiled, 0, ControlSlot::Discs(Controls::NONE), true, false).tabs;
+    assert_eq!(with[0], None, "no Info pill");
+    assert_eq!(with[1].expect("Chapters").x, SB_X);
+    let without = geometry(&compiled, 0, ControlSlot::Discs(Controls::NONE), false, false).tabs;
+    assert_eq!(without, [None, None], "with no chapters there is no pill");
 }
 
 /// The row is right-anchored and does not overlap itself: the LAST disc ends exactly at
@@ -619,15 +617,32 @@ fn the_drawn_caption_takes_the_viewers_colour_and_keeps_its_outline() {
         (SubtitleTone::Grey, theme::SUBTITLE_INKS[SubtitleTone::Grey.index() as usize]),
     ] {
         let runs = ink_runs(tone);
-        assert_eq!(runs.len(), 5, "{tone:?}: four outline runs and the glyph run");
+        assert_eq!(runs.len(), 9, "{tone:?}: eight outline runs and the glyph run");
         assert_eq!(runs.last().unwrap().ink, want, "{tone:?}: the glyph ink");
-        for outline in &runs[..4] {
+        for outline in &runs[..8] {
             assert_eq!(outline.ink, theme::scrim_black(0.85), "{tone:?}: the outline stays");
         }
     }
     let mut model = HudModel::default();
     model.sub_tone = SubtitleTone::Yellow;
     assert_eq!(subtitle_tint(&model), [1.0, 1.0, 1.0, 1.0], "a colour never tints a bitmap");
+    // the outline picks reach the drawn caption: width 0 draws no outline at all, and a white
+    // outline inks its runs white
+    let mut bare = HudModel::default();
+    bare.sub_outline_width = plx_plex::plex::session::SubtitleOutlineWidth::from_halves(0);
+    let runs = plx_ui::draw_census::capture_runs(|| {
+        plx_ui::record_walk(|| draw_subtitle_message("Hello", false, HudBand::CLASSIC, &bare, &FM))
+    });
+    assert_eq!(runs.len(), 1, "no outline width, no outline runs");
+    let mut white_outline = HudModel::default();
+    white_outline.sub_outline_tone = plx_plex::plex::session::SubtitleOutlineTone::White;
+    let runs = plx_ui::draw_census::capture_runs(|| {
+        plx_ui::record_walk(|| draw_subtitle_message("Hello", false, HudBand::CLASSIC, &white_outline, &FM))
+    });
+    assert_eq!(runs.len(), 9);
+    for outline in &runs[..8] {
+        assert_eq!(outline.ink, [1.0, 1.0, 1.0, 1.0], "the outline pick inks the outline");
+    }
     model.sub_tone = SubtitleTone::DarkGrey;
     assert_eq!(subtitle_tint(&model), theme::SUBTITLE_INKS[SubtitleTone::DarkGrey.index() as usize], "a grey still dims it");
 }
@@ -1885,9 +1900,9 @@ fn the_opener_of_a_section_is_its_tab_in_classic_and_its_disc_in_the_reference()
     use super::command::Section;
     let classic = compiled_classic();
     let (state, _) = frame_state(&classic, 0, ControlSlot::Discs(Controls::NONE), true, false).unwrap();
-    assert_eq!(opener_elem(state, Section::Info), Some(ELEM_TAB_BASE));
+    assert_eq!(opener_elem(state, Section::Info), None, "classic draws no Info opener: it folds into More");
     assert_eq!(opener_elem(state, Section::Chapters), Some(ELEM_TAB_BASE + 1));
-    // the open state keeps the tab that opened it (classic's tabs are always there)
+    // the open state keeps the tab that opened it
     let (open, _) = frame_state(&classic, crate::hud_format::compile::OPEN_CHAPTERS, ControlSlot::Discs(Controls::NONE), true, false).unwrap();
     assert_eq!(opener_elem(open, Section::Chapters), Some(ELEM_TAB_BASE + 1));
 
@@ -2329,7 +2344,9 @@ fn a_recording_walk_asks_no_line_of_a_subtitle_face() {
     let before = plx_gfx::caption_run::asked();
     let runs = plx_ui::draw_census::capture_runs(|| {
         super::draw_caption_sample(plx_ui::Painter::recording(), "This is how subtitles look", SubtitleSize::Medium,
-            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo, &plx_ui::fixture::FixtureMeasure)
+            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo,
+            plx_plex::plex::session::SubtitleOutlineTone::Black, plx_plex::plex::session::SubtitleOutlineWidth::DEFAULT,
+            &plx_ui::fixture::FixtureMeasure)
     });
     assert_eq!(plx_gfx::caption_run::asked(), before, "no line is asked of the face");
     assert!(runs.iter().any(|r| r.text.contains("subtitles")), "the walk records the sample's text: {runs:?}");

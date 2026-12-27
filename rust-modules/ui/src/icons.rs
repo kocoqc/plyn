@@ -128,6 +128,10 @@ pub enum Icon {
     /// collection that has no artwork of its own (`ui::collection_tile`). Two stroked elements
     /// that never touch (a unit of air between them), so rule 1's crease cannot form.
     Collection,
+    /// A folder with its tab — a FOLDER of the library's Folders listing, drawn by the neutral
+    /// tile a folder wears in place of artwork (`ui::collection_tile`). One stroked path, the
+    /// tab and body a single outline, so no crease can form where they meet.
+    Folder,
     /// A play triangle behind a leading bar — **"Play from Start"** (restart, not resume), worn by
     /// the card menu's row of that name and by nothing else.
     ///
@@ -347,6 +351,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Episode => include_str!("../../../assets/icons/episode.svg"),
         Icon::Show => include_str!("../../../assets/icons/show.svg"),
         Icon::Collection => include_str!("../../../assets/icons/collection.svg"),
+        Icon::Folder => include_str!("../../../assets/icons/folder.svg"),
         Icon::Previous => include_str!("../../../assets/icons/previous.svg"),
         Icon::Next => include_str!("../../../assets/icons/next.svg"),
         Icon::PlayStart => include_str!("../../../assets/icons/play-start.svg"),
@@ -421,13 +426,16 @@ thread_local! {
     static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
 }
 
-// Antialias the way text does — rasterise the vector at the *exact* draw size and keep nanosvg's own
-// coverage-AA edge (SS = 1: no supersample). The old path rasterised SS× larger and let GL minify it
-// down, but GL_LINEAR only samples 2×2 texels for an SS×SS footprint, so it under-filtered and
-// re-aliased the edge (and GLES2 can't mipmap these NPOT masks). Drawing 1:1 keeps the edge crisp.
-// `downsample_alpha` then just normalises rgb → white so straight-alpha edges never fringe dark.
-// (Bump SS to supersample + box-downsample here if a size ever looks jaggy.)
-const SS: i32 = 1;
+// Antialias by supersampling: rasterise the vector at SS× the draw size and box-downsample the
+// alpha (`downsample_alpha`) to the exact draw size, so each texel carries true area coverage.
+// SS = 1 kept nanosvg's own scanline AA, and on the 65" 4K panel — where the whole 1080p canvas
+// is compositor-upscaled 2× — the player discs' thin strokes (a 2.8-unit stroke in a ~37px glyph
+// box) read soft and grey-fringed (user report 2026-12-15). The old SS× path let GL minify the
+// big mask down, but GL_LINEAR only samples 2×2 texels for an SS×SS footprint, so it
+// under-filtered and re-aliased the edge (and GLES2 can't mipmap these NPOT masks); the box
+// downsample here is the filter GL cannot do, and the texture still draws 1:1. It also
+// normalises rgb → white so straight-alpha edges never fringe dark.
+const SS: i32 = 2;
 
 /// The largest square any icon is ever rasterized at — the page read-out's 112px glyph
 /// (`ui::widgets::StatusOverlay::GLYPH_SIZE`), the largest consumer today. `icon_raster_px`

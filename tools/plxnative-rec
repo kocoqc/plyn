@@ -97,12 +97,14 @@ UI_ENUMS = {
     'dolby_vision_mode': ('auto', 'off'),
     'deck_press': ('details', 'play'),
 }
-# The two caption settings a profile may also hold as a number: a size as the face's px and a position as
-# the px gap above the bottom edge (`SubtitleSize`/`SubtitlePosition`'s own serializers write a
-# preset's name, else the number). (low, high, step); tests/test_harness.py ties them to the Rust consts.
+# The settings a profile may also hold as a number: a caption size as the face's px, a position as
+# the px gap above the bottom edge, and the HDR overlay brightness as a percent (the serializers
+# write a preset's name where one exists, else the number). (low, high, step);
+# tests/test_harness.py ties them to the Rust consts.
 UI_NUMBERS = {
     'subtitle_size': (18, 72, 1),
     'subtitle_position': (10, 420, 10),
+    'hdr_overlay_brightness': (0, 100, 5),
 }
 LANGUAGE_ENUM = ('system', 'en', 'es', 'be', 'ca', 'fr', 'it', 'pt', 'de', 'hu', 'ru', 'pl', 'nl', 'hr', 'sq', 'zh')
 POSTER_LADDER = ('year_length', 'genre', 'video', 'age_rating_score', 'none')

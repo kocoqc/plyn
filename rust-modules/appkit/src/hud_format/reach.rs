@@ -20,11 +20,12 @@
 //! cell's, the cells of a `vstack` or `rect` around it, its own), and, unless the slot is Discs, its
 //! segment is not one of `up_next.replaces`. A strip card's cells are not focus stops and are not walked.
 //!
-//! **R2 folds** are computed from the package's own controls only: a folded More row is not an edge of
-//! this graph ([`check`] walks [`Layout::explore`]), so a section's content can fold (`from_beginning` in an Info
-//! band whose opener is missing) although a folded Info row would reach it. The row is then redundant, never
-//! missing. A section the package does not lay out never folds: its More row would enter a state where nothing is
-//! drawn. The COMPILER walks [`Layout::explore_with_folds`], which adds the states a folded section row opens, so
+//! **R2 folds**: a section opener is judged on the package's own controls only (a folded More row is not an
+//! edge of that graph, [`Layout::explore`], so it cannot make its own section look placed), while every other
+//! command is judged with the fold-opened states included ([`Layout::explore_with_folds`]): a command inside a
+//! section More opens (`from_beginning` in an Info band whose opener is missing) is reachable through the Info
+//! row, and folding it beside that row would list it twice. A section the package does not lay out never
+//! folds: its More row would enter a state where nothing is drawn. The COMPILER walks [`Layout::explore_with_folds`], which adds the states a folded section row opens, so
 //! the page holds a compiled state for a section that only More reaches.
 //!
 //! **R1 checks presence only.** The size floor `MIN_CONTROL_SIZE` is a geometric bound and belongs to the
@@ -85,7 +86,7 @@ pub fn check(package: &Package) -> Checked {
     for v in layout.valuations() {
         let reachable = layout.explore(v);
         states += reachable.len();
-        layout.accumulate_folds(v, &reachable, &mut folded);
+        layout.accumulate_folds(v, &reachable, &layout.explore_with_folds(v), &mut folded);
         if more_missing.is_none() && !layout.more_is_placed(v) {
             more_missing = Some(v);
         }
@@ -344,9 +345,14 @@ impl<'a> Layout<'a> {
     /// Add to `folded` every foldable command no state of `reachable` places under `v`, where a row for it
     /// would do something there (R2). Accumulates across valuations: a command placed under only some of
     /// them folds.
-    fn accumulate_folds(&self, v: Valuation, reachable: &[State], folded: &mut [bool; FOLDABLE.len()]) {
+    fn accumulate_folds(&self, v: Valuation, reachable: &[State], reachable_with_folds: &[State], folded: &mut [bool; FOLDABLE.len()]) {
         for (i, fold) in FOLDABLE.iter().enumerate() {
-            let placed = reachable.iter().any(|&s| {
+            // A section opener is judged on the plain graph (a fold row must not make its own section look
+            // placed); every other command is judged with the fold-opened states included, because a command
+            // inside a section More opens is reachable through that row and folding it beside the row would
+            // list it twice.
+            let states = if fold.command == "toggle_section" { reachable } else { reachable_with_folds };
+            let placed = states.iter().any(|&s| {
                 self.controls
                     .iter()
                     .any(|c| carries(c, fold) && self.placed(c, s, v))
@@ -361,7 +367,7 @@ impl<'a> Layout<'a> {
     pub(super) fn folds(&self) -> Vec<Fold> {
         let mut folded = [false; FOLDABLE.len()];
         for v in self.valuations() {
-            self.accumulate_folds(v, &self.explore(v), &mut folded);
+            self.accumulate_folds(v, &self.explore(v), &self.explore_with_folds(v), &mut folded);
         }
         fold_list(folded)
     }

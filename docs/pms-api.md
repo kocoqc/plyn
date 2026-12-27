@@ -99,6 +99,10 @@ All optional numeric fields must be treated as absent-able in the C parser (defa
 The Library screen's surface. Everything here was probed against the live server; the OpenAPI
 spec's "Media Queries" section documents the full query language.
 
+- **Library scan:** `GET /library/sections/{key}/refresh` queues a scan of that library
+  (asynchronous server-side; 2xx = accepted). Server-admin token only: a managed/guest
+  profile or a friend's share gets 401/403. The strip's scan mark sends it for every
+  section `GET /library/sections` lists (`Client::refresh_section`).
 - **Browse views menu:** `GET /library/sections/{key}` → `viewGroup:"secondary"` + `Directory[]`
   of relative keys (`all`, `unwatched`, `recentlyAdded`, `genre`, `year`, `decade`, `collection`,
   `firstCharacter`, `folder`, …). All are canned queries over `/all` — the client synthesizes
@@ -132,6 +136,13 @@ spec's "Media Queries" section documents the full query language.
   order) and its `descKey`; use that descending expression as supplied. Neither advertises a
   Genre filter. Typed `/firstCharacter?type=2|3|4` counts match the corresponding flat listing
   totals. Seasons accept `unwatchedLeaves=1`; episodes use `unwatched=1`.
+- **Folder view:** `GET /library/sections/{key}/folder` lists the section's folders and the
+  items directly in them, as on disk; without `parent` it lists the root, and a folder row's
+  key (`/library/sections/{key}/folder?parent=…`) carries the `parent` value that opens it —
+  not a ratingKey. It pages with the container window. Folder rows are `Metadata` of
+  `type:"folder"` (some servers also spell them as `Directory` rows); the client reads both,
+  deduplicated by parent value, and lists folders before media. Response shape not yet
+  re-verified against a live PMS in this lane (2026-12-15).
 - **Letter index:** `GET /library/sections/{key}/firstCharacter` → per-letter `Directory[]` with
   `size` counts in titleSort order (articles stripped); `/firstCharacter/{L}` returns the items.
   **`?firstCharacter=X` on `/all` is silently IGNORED** — jump = prefix-summed

@@ -1,6 +1,6 @@
 {
   "layout": {
-    "anchor": "bottom", "inset": 13, "x_inset": 0, "band": "controls", "sections": "modal",
+    "anchor": "bottom", "inset": { "value": 77, "if": { "chapters.present": 13 } }, "x_inset": 0, "band": "controls", "sections": "modal",
     "scrim": { "cover": "fixed", "height": 470 },
     "block": [
       { "id": "top", "when": "!sections", "gap": "MD", "cells": [
@@ -52,7 +52,6 @@
       ] },
       { "id": "tabs", "gap_before": { "value": 7, "if": { "panel.chapters": 42, "panel.info": 45 } }, "cells": [
         { "align": "start", "segment": { "id": "tabs", "gap": "SM", "items": [
-          { "id": "tab_info", "command": "toggle_section", "section": "info", "widget": "pill", "size": 64 },
           { "id": "tab_chapters", "command": "toggle_section", "section": "chapters", "when": "chapters.present", "widget": "pill", "size": 64 }
         ] } }
       ] }

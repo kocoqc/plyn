@@ -1,4 +1,5 @@
-//! The **neutral collection tile** — what a collection with no artwork of its own draws in place of
+//! The **neutral collection tile** — what a collection with no artwork of its own (and, wearing
+//! the folder mark, a folder of the Folders listing) draws in place of
 //! a poster: the absence ground (`theme::CARD_ABSENT`), the collection mark, and the collection's name under it.
 //!
 //! A collection whose server sent no `thumb` has nothing to resolve, so without this the tile is a
@@ -445,6 +446,17 @@ pub(crate) fn grown(p: Painter, rest: Rect, r: Rect, content: impl FnOnce(Painte
 /// the row is a collection with no artwork (`thumb` empty) — an unresolved texture with a path
 /// behind it is merely still loading and keeps the ordinary skeleton.
 pub fn draw(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str) {
+    draw_neutral(p, rest, r, rad, name, Icon::Collection);
+}
+
+/// The neutral tile of a FOLDER of the Folders listing: the same absence ground, name fitting
+/// and layout as a thumb-less collection, wearing the folder mark — a folder has no artwork
+/// to wait for, and its name is the one fact that tells two folders apart unfocused.
+pub fn draw_folder(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str) {
+    draw_neutral(p, rest, r, rad, name, Icon::Folder);
+}
+
+fn draw_neutral(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str, mark: Icon) {
     // A collection with no artwork of its own is ABSENCE, never a wait (`placeholder.rs`): the
     // never-sentinel ground, not counted.
     // placeholder-exempt: absence, a collection whose server sent no artwork; nothing will arrive
@@ -452,7 +464,7 @@ pub fn draw(p: Painter, rest: Rect, r: Rect, rad: f32, name: &str) {
     let fit = fitted(name, &NEUTRAL_NAME, rest, neutral_band(rest));
     grown(p, rest, r, |p| {
         let (glyph, column) = layout(rest, fit.column, fit.height());
-        icons::draw(p, Icon::Collection, glyph, theme::TEXT_TERTIARY);
+        icons::draw(p, mark, glyph, theme::TEXT_TERTIARY);
         draw_lines(p, &fit, column.cx(), column.y + NAME_CAP_DROP * fit.sz as f32, theme::TEXT_SECONDARY);
     });
 }

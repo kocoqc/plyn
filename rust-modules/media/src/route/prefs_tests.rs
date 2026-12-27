@@ -81,7 +81,7 @@ fn stored_prefs() -> Preferences {
         .with_pref::<SkipIntervalPref>(SkipInterval::Seconds30)
         .with_pref::<DeckPressPref>(DeckPress::Play)
         .with_pref::<SubtitleTonePref>(SubtitleTone::Silver)
-        .with_pref::<HdrOverlayBrightnessPref>(HdrOverlayBrightness::Half)
+        .with_pref::<HdrOverlayBrightnessPref>(HdrOverlayBrightness(50))
         .with_pref::<AudioEnhancementsPref>(AudioEnhancements { boost_dialog: true, normalize_loudness: true })
         .with_pref::<TrailerAutoplayPref>(false)
         .with_pref::<RemoteControlPref>(RemoteControl::Off);
@@ -135,7 +135,7 @@ fn cells() -> Cells {
 fn legacy_cells() -> Cells {
     Cells(Quality::P1080High, DirectPlayMode::Forced, SubtitleSize::Large, SubtitlePosition::HIGH,
         NextEpisodeMode::AfterCredits, SkipInterval::Seconds30, DeckPress::Play, SubtitleTone::Silver,
-        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness::Half, false, DetailAutoplay::Off, RemoteControl::Off)
+        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness(50), false, DetailAutoplay::Off, RemoteControl::Off)
 }
 
 /// Put the eleven cells back to what they held, and the mirrors to never-seeded, on drop. Declared
@@ -176,7 +176,7 @@ fn scramble() {
     restore_deck_press(DeckPress::Play);
     crate::player::restore_subtitle_tone(SubtitleTone::Grey);
     crate::player::restore_audio_enhancements(AudioEnhancements { boost_dialog: false, normalize_loudness: true });
-    restore_hdr_overlay_brightness(HdrOverlayBrightness::Full);
+    restore_hdr_overlay_brightness(HdrOverlayBrightness(100));
     restore_detail_autoplay(DetailAutoplay::ThemeMusic);
     crate::player::preview::restore_trailer_autoplay(true);
     restore_remote_control(RemoteControl::Off);
@@ -209,7 +209,7 @@ fn restore_profile_rows_unseated_reads_the_legacy_keys_and_never_an_own_value() 
         cells(),
         Cells(Quality::Original, DirectPlayMode::Auto, SubtitleSize::Medium, SubtitlePosition::LOW,
             NextEpisodeMode::Countdown, SkipInterval::Seconds10, DeckPress::Details, SubtitleTone::White,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, false, DetailAutoplay::Off, RemoteControl::On),
+            AudioEnhancements::NONE, HdrOverlayBrightness(75), false, DetailAutoplay::Off, RemoteControl::On),
         "a record that chose nothing restores every default (an absent quality is Original; the derived \
          `Preferences::default()` has trailers off: a PARSED record reads them on, see below)"
     );
@@ -413,7 +413,7 @@ fn every_live_setting_is_picked_into_the_seated_profiles_record() {
         cells(),
         Cells(Quality::P480, DirectPlayMode::Disabled, SubtitleSize::ExtraLarge, SubtitlePosition::MIDDLE,
             NextEpisodeMode::Off, SkipInterval::Seconds60, DeckPress::Details, SubtitleTone::Yellow,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, true, DetailAutoplay::ThemeMusic, RemoteControl::Off)
+            AudioEnhancements::NONE, HdrOverlayBrightness(75), true, DetailAutoplay::ThemeMusic, RemoteControl::Off)
     );
 }
 
@@ -632,29 +632,58 @@ fn t_settings_catches_a_row_or_choice_dropped() {
     assert!(!agrees(&rows), "a Settings row with no Choice is caught");
 }
 
-/// The overlay dim rule: nothing changes for SDR or at 100%; HDR at 75% / 50% scales by exactly
-/// that; a server re-encode is an SDR picture whatever the source was, a remux keeps it HDR.
+/// The overlay dim rule: nothing changes for SDR or at 100%; HDR at any percent scales by
+/// exactly that; a server re-encode is an SDR picture whatever the source was, a remux keeps it HDR.
 #[test]
-fn overlay_gain_is_one_for_sdr_and_full_and_the_rung_for_hdr() {
-    use HdrOverlayBrightness::{Full, Half, ThreeQuarters};
-    for pick in [Full, ThreeQuarters, Half] {
+fn overlay_gain_is_one_for_sdr_and_full_and_the_percent_for_hdr() {
+    for pick in [HdrOverlayBrightness(100), HdrOverlayBrightness(75), HdrOverlayBrightness(50)] {
         assert_eq!(overlay_gain_for(false, false, false, pick), 1.0, "SDR direct play, {pick:?}");
         assert_eq!(overlay_gain_for(false, true, true, pick), 1.0, "SDR remux, {pick:?}");
     }
-    assert_eq!(overlay_gain_for(true, false, false, Full), 1.0);
-    assert_eq!(overlay_gain_for(true, false, false, ThreeQuarters), 0.75);
-    assert_eq!(overlay_gain_for(true, false, false, Half), 0.5);
-    assert_eq!(overlay_gain_for(true, true, true, Half), 0.5, "a remux keeps the HDR stream");
-    assert_eq!(overlay_gain_for(true, true, false, Half), 1.0, "a re-encode is tone-mapped to SDR");
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(100)), 1.0);
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(75)), 0.75);
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(50)), 0.5);
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(80)), 0.8, "an off-ladder percent scales by itself");
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(0)), 0.0, "0% draws nothing");
+    assert_eq!(overlay_gain_for(true, true, true, HdrOverlayBrightness(50)), 0.5, "a remux keeps the HDR stream");
+    assert_eq!(overlay_gain_for(true, true, false, HdrOverlayBrightness(50)), 1.0, "a re-encode is tone-mapped to SDR");
 }
 
 #[test]
 fn the_default_pick_dims_an_hdr_picture_to_75_percent_and_never_an_sdr_one() {
-    assert_eq!(HdrOverlayBrightness::default(), HdrOverlayBrightness::ThreeQuarters);
-    assert_eq!(HdrOverlayBrightness::from_index(99), HdrOverlayBrightness::ThreeQuarters);
+    assert_eq!(HdrOverlayBrightness::default(), HdrOverlayBrightness(75));
     assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness::default()), 0.75);
     assert_eq!(overlay_gain_for(false, false, false, HdrOverlayBrightness::default()), 1.0);
-    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness::Full), 1.0, "a chosen 100% stays off");
+    assert_eq!(overlay_gain_for(true, false, false, HdrOverlayBrightness(100)), 1.0, "a chosen 100% stays off");
+}
+
+/// The percent packs as itself: the cell's raw bits are the percent, the seed is the default
+/// 75, and an out-of-range read clamps to the ends instead of landing on a neighbour.
+#[test]
+fn hdr_overlay_brightness_packs_as_its_percent() {
+    assert_eq!(HdrOverlayBrightness::SEED, 75);
+    assert_eq!(HdrOverlayBrightness(80).to_bits(), 80);
+    assert_eq!(HdrOverlayBrightness::from_bits(80), HdrOverlayBrightness(80));
+    assert_eq!(HdrOverlayBrightness::from_bits(0), HdrOverlayBrightness(0));
+    assert_eq!(HdrOverlayBrightness::from_bits(100), HdrOverlayBrightness(100));
+    assert_eq!(HdrOverlayBrightness::from_bits(101), HdrOverlayBrightness(100), "past the top clamps, never wraps");
+    assert_eq!(HdrOverlayBrightness::from_bits(u16::MAX), HdrOverlayBrightness(100));
+}
+
+/// The picker steps by 5 and stops on the limits: 75 steps to 80 and back, 100 stays 100
+/// stepping up, 0 stays 0 stepping down.
+#[test]
+fn hdr_overlay_brightness_steps_by_five_and_stops_on_the_limits() {
+    assert_eq!(HdrOverlayBrightness::STEP, 5);
+    assert_eq!(HdrOverlayBrightness(75).stepped(5), HdrOverlayBrightness(80));
+    assert_eq!(HdrOverlayBrightness(80).stepped(-5), HdrOverlayBrightness(75));
+    assert_eq!(HdrOverlayBrightness(100).stepped(5), HdrOverlayBrightness(100));
+    assert_eq!(HdrOverlayBrightness(0).stepped(-5), HdrOverlayBrightness(0));
+    assert_eq!(HdrOverlayBrightness(98).stepped(5), HdrOverlayBrightness(100), "a step past the top lands on it");
+    assert_eq!(HdrOverlayBrightness(2).stepped(-5), HdrOverlayBrightness(0), "a step past the bottom lands on it");
+    assert_eq!(HdrOverlayBrightness::new(150), HdrOverlayBrightness(100));
+    assert_eq!(HdrOverlayBrightness(100).factor(), 1.0);
+    assert_eq!(HdrOverlayBrightness(0).factor(), 0.0);
 }
 
 // ---- Under posters (Settings > Libraries) ------------------------------------------------------

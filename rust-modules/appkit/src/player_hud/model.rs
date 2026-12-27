@@ -15,7 +15,7 @@
 //! consumes at Tick time. The app publishes those before dispatch so the timer sees the current
 //! profile and playback. Other live HUD state resolution stays in `state.rs` and `motion.rs`.
 
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleOutlineTone, SubtitleOutlineWidth, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The image-subtitle cue lookup [`HudModel::bitmap_by_key`] injects: the canvas size and the
 /// rects of the selected track's display set with this `start_ns` key.
@@ -64,6 +64,13 @@ pub struct HudModel {
     pub sub_position: SubtitlePosition,
     /// `plx_media::player::subtitle_tone()`: the caption ink's tone.
     pub sub_tone: SubtitleTone,
+    /// `plx_media::route::subtitle_outline_tone()`: the drawn caption outline's colour.
+    pub sub_outline_tone: SubtitleOutlineTone,
+    /// `plx_media::route::subtitle_outline_width()`: the drawn caption outline's thickness.
+    pub sub_outline_width: SubtitleOutlineWidth,
+    /// `plx_media::route::subtitle_force_bottom()`: whether an image display set is shifted
+    /// down to the bottom margin at draw (`draw_subtitle_bitmap`).
+    pub sub_force_bottom: bool,
     /// `plx_media::player::desired_sub_idx()`: the selected subtitle track, -1 when off.
     pub sub_sel: i32,
     /// `plx_media::player::active_bitmap_key(plx_media::player::playpos_ns(ps))`: the `start_ns` key
@@ -112,6 +119,9 @@ impl Default for HudModel {
             sub_size: SubtitleSize::default(),
             sub_position: SubtitlePosition::default(),
             sub_tone: SubtitleTone::default(),
+            sub_outline_tone: SubtitleOutlineTone::default(),
+            sub_outline_width: SubtitleOutlineWidth::default(),
+            sub_force_bottom: false,
             sub_sel: -1,
             controls: super::state::Controls::NONE,
             chapters: false,

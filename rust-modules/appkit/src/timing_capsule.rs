@@ -289,7 +289,7 @@ mod tests {
     }
 
     fn cap() -> TimingCapsule {
-        TimingCapsule::new(0, 0, 30_000) // embedded floor: no advance
+        TimingCapsule::new(0, -60_000, 60_000) // the symmetric range every track gets
     }
 
     fn sidecar_cap() -> TimingCapsule {
@@ -336,9 +336,19 @@ mod tests {
     }
 
     #[test]
-    fn the_embedded_floor_is_0_and_the_sidecar_floor_is_minus_60s() {
-        assert_eq!(cap().lo, 0);
+    fn the_floor_is_minus_60s_for_every_track() {
+        assert_eq!(cap().lo, -60_000);
         assert_eq!(sidecar_cap().lo, -60_000);
+    }
+
+    /// **LEFT from 0 steps into negative and reads "earlier"** (user report 2026-12-15: no
+    /// negative values were offered on an embedded track).
+    #[test]
+    fn left_from_zero_steps_negative_and_reads_earlier() {
+        let mut c = cap();
+        assert_eq!(c.key(Key::Left { alt: false }, Edge::Down, 0), Some(CapsuleOut::Step(-100)));
+        assert_eq!(c.offset_ms(), -100);
+        assert_eq!(c.text(), "Subtitles 0.1 s earlier");
     }
 
     #[test]

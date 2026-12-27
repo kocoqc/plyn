@@ -37,6 +37,13 @@ pub(super) enum GridAction {
     Unwatched { desired: bool },
     Genre { id: Option<String> },
     LibraryType(plx_data::browse::LibraryType),
+    /// Drill into a folder of the Folders listing (its row's `parent` value and name).
+    FolderOpen { parent: String, title: String },
+    /// Back up one folder level of the Folders listing.
+    FolderUp,
+    /// Clear (or, from the store's own opening, set) the country filter — the menu's
+    /// "Việt Nam" toggle, present only while the filter is on.
+    Country { tag: Option<String> },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -78,7 +85,7 @@ impl PendingTransactions {
     }
 }
 
-pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|LibraryType{code:u32}}>}";
+pub(super) const SHAPE: &str = "PendingTransactions{section:Option<{epoch:u32,index:u32,identity:{sid:u32,key:u64},kind:u32}>,grid:Option<{target:{epoch:u32,sid:u32,section:u64,query:u32},action:Sort{key:str,desc:bool}|Unwatched{desired:bool}|Genre{id:Option<str>}|LibraryType{code:u32}|FolderOpen{parent:str,title:str}|FolderUp|Country{tag:Option<str>}}>}";
 
 impl plx_machine::machine::LogicalState for PendingTransactions {
     fn write(&self, c: &mut plx_machine::machine::Canon) {
@@ -97,6 +104,9 @@ impl plx_machine::machine::LogicalState for PendingTransactions {
                 GridAction::Unwatched { desired } => { c.u32(1).bool(*desired); }
                 GridAction::Genre { id } => { c.u32(2).option(id.as_deref(), |c, id| { c.str(id); }); }
                 GridAction::LibraryType(kind) => { c.u32(3).u32(kind.code()); }
+                GridAction::FolderOpen { parent, title } => { c.u32(4).str(parent).str(title); }
+                GridAction::FolderUp => { c.u32(5); }
+                GridAction::Country { tag } => { c.u32(6).option(tag.as_deref(), |c, tag| { c.str(tag); }); }
             }
         });
     }

@@ -50,7 +50,7 @@
 //! state (`docs/hud-plugins.md`, R2): Previous, Next, the track menu, the two sections and the Info actions, each
 //! listed only when the item playing can use it ([`folded_rows`]). They are headerless buttons that report
 //! [`Action::Hud`], and the container closes the menu and hands the command to the app's one performer. Classic
-//! folds nothing, so its root has none.
+//! folds only Info (it draws no Info pill), so its root lists that one row.
 //!
 //! `docs/parity-gaps.md`'s standing decision is that this app has **no full-screen menu sheets** —
 //! the reference clients put playback quality in one and we do not. Quality drills in INSIDE the
@@ -425,7 +425,7 @@ fn root_form(
     );
     let mut form = Form::new().section(quality);
     // The commands the package places nowhere: after Quality and Speed, before Options, in the compiler's order.
-    // No section at all for none, so a package that folds nothing (classic) builds the root it always did.
+    // No section at all for none, so a package that folds nothing builds the root it always did.
     if !folded.is_empty() {
         let rows = folded.iter().fold(FormSection::new(""), |section, row| {
             let act = Action::Hud(row.command);
@@ -2226,24 +2226,20 @@ mod folded_tests {
             .collect()
     }
 
-    /// **Classic folds nothing, and its root is the one it always had**: no folded row for an episode or a movie,
-    /// and the menu built with the (empty) list shows the same rows, in the same order with the same keys and
-    /// labels, as the one built without any.
+    /// **Classic folds Info alone into More**: the transport carries no Info pill, so its root lists the one
+    /// Info row (the same `toggle_section` the pill asked), for an episode and a movie alike. Info's own
+    /// buttons stay inside the Info page the row opens, so they do not fold beside it.
     #[test]
-    fn classic_folds_nothing_and_its_root_is_unchanged() {
+    fn classic_folds_only_info_into_more() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = PlaybackSession::default();
         let classic = classic_for_test();
         for episode in [true, false] {
             let rows = rows_of(&classic, &model(episode));
-            assert!(rows.is_empty(), "episode {episode}: {rows:?}");
-            let mut with = MoreMenuState::new_folded(&ps, None, rows);
-            let mut without = MoreMenuState::new(&ps);
-            assert_eq!(with.keys(), without.keys(), "the same rows in the same order");
-            assert!(with.keys().iter().all(|k| !(30..=43).contains(k)), "no folded key on classic's root");
-            let labels = |st: &mut MoreMenuState| (0..st.menu.form().table.n_rows()).map(|i| st.menu.form_mut().table.row_mut(i).map(|r| r.label.clone())).collect::<Vec<_>>();
-            assert_eq!(labels(&mut with), labels(&mut without));
-            assert_eq!(with.menu.form().table.measured_height(), without.menu.form().table.measured_height());
+            assert_eq!(commands(&rows), [HudCommand::ToggleSection(Section::Info)], "episode {episode}: {rows:?}");
+            assert_eq!(rows[0].label, plx_os::i18n::msg::widgets_player_info());
+            let st = MoreMenuState::new_folded(&ps, None, rows);
+            assert_eq!(hud_order(&st), [HudCommand::ToggleSection(Section::Info)], "the root lists Info");
         }
     }
 

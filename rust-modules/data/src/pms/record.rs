@@ -11,10 +11,10 @@ use super::{Landing, LandingClient, SourceBuild};
 pub const SHAPE: &str = "HubsResultV1{gen:u32,seq:u32,sid:u16,client:Option<u32>,token_gen:u32,build:Option<{cw:[{last_viewed_at:i64,m:PmsMovie}],shelves:[{title:str,hub_id:str,key:str,items:[PmsMovie],positions:[u64],total:u64,offset:u64,end:u64,more:bool,library:Option<Mixed|{One:i64}>}]}>};PmsMovie{sid:u16,sec:i64,title:str,year:i32,rating:str,dur_ns:i64,part:str,thumb:str,still:str,art:str,summary:str,rk:str,vcodec:str,acodec:str,blur:[[f32bits;3];4],has_blur:bool,kind:i32,resume_ms:i64,show_rk:str,season_index:i32,show_title:str,ep_index:i32,unwatched:bool,watched:bool,aired:str,child_count:i64}";
 
 pub fn encode(landing: &Landing) -> Value {
-    let Landing { gen, seq, sid, client, token_gen, build } = landing;
+    let Landing { gen, seq, sid, client, token_gen, build, partial } = landing;
     json!({ "kind": "hubs", "version": 1, "gen": gen, "seq": seq,
         "sid": sid.raw(), "client": client.map(|c| c.instance),
-        "token_gen": token_gen, "build": build })
+        "token_gen": token_gen, "build": build, "partial": partial })
 }
 
 #[derive(Deserialize)]
@@ -31,6 +31,9 @@ struct Payload {
     token_gen: u32,
     #[serde(deserialize_with = "required_option")]
     build: Option<SourceBuild>,
+    // Absent in recordings made before the two-phase fetch: a final landing.
+    #[serde(default)]
+    partial: bool,
 }
 
 fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -66,7 +69,7 @@ pub fn decode(
         None => None,
     };
     Ok(Landing { gen: p.gen, seq: p.seq, sid: p.sid, client: resolved,
-        token_gen: p.token_gen, build: p.build })
+        token_gen: p.token_gen, build: p.build, partial: p.partial })
 }
 
 pub(super) mod server_id {
@@ -111,7 +114,7 @@ mod tests {
             logo: Some("/library/metadata/10/clearLogo/1700000000".into()),
             vcodec: "hevc".into(), acodec: "aac".into(),
             blur: [[-0.0, f32::from_bits(0x7fc01234), f32::INFINITY]; 4], has_blur: true,
-            kind: 3, resume_ms: 12345, show_rk: "10".into(), season_index: 2,
+            kind: 3, folder_parent: None, resume_ms: 12345, show_rk: "10".into(), season_index: 2,
             show_title: "Show".into(), ep_index: 4, unwatched: false, watched: true,
             aired: "2026-09-08".into(), child_count: i64::MAX,
             guid: Some([1; 12]), show_guid: Some([2; 12]),
@@ -120,12 +123,18 @@ mod tests {
             leaf_count: Some(10), viewed_leaf_count: Some(4), added_at: Some(i64::MAX),
             sort_info: Some(crate::pms::SortInfo { rating: Some(9.1), user_rating: Some(8.0),
                 view_count: Some(7), bitrate_kbps: Some(8000), media_count: 2, ..Default::default() }),
+            audio_channels: Some(6), audio_langs: vec!["eng".into()],
+            sub_langs: vec!["vie".into()], bluray: true,
+            ratings: vec![crate::metadata::Rating {
+                art: crate::metadata::RatingArt::TomatoFresh, value: 9.0, critic: true,
+            }],
+            ratings_fetched: true,
             versions: vec![crate::pms::MediaVersion {
                 id: plx_plex::plex::MediaId(3082), kbps: 25_200, resolution: "4k".into(),
                 vcodec: "hevc".into(), size: i64::MAX, hdr: true, ..Default::default()
             }],
         };
-        Landing { gen: 7, seq: 19, sid: m.sid, client: None, token_gen: 5,
+        Landing { gen: 7, seq: 19, sid: m.sid, client: None, token_gen: 5, partial: true,
             build: Some(SourceBuild {
                 lane: Default::default(),
                 cw: vec![CwItem { last_viewed_at: i64::MAX, m: Arc::new(m.clone()), position: 0 }],
@@ -211,7 +220,7 @@ mod tests {
         plx_plex::plex::reset_servers_for_test();
         let sid = plx_plex::plex::register_for_test("codec-machine", "codec.invalid", 32400, "secret-codec-token", "private-device");
         let old = plx_plex::plex::client_for(sid).unwrap();
-        let l = Landing { gen: 1, seq: 2, sid, client: Some(LandingClient::live(old)), token_gen: old.token_gen(), build: None };
+        let l = Landing { gen: 1, seq: 2, sid, client: Some(LandingClient::live(old)), token_gen: old.token_gen(), build: None, partial: false };
         old.set_token("replacement-secret");
         let encoded = encode(&l);
         let text = encoded.to_string();

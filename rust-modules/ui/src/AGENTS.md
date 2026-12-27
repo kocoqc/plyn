@@ -880,8 +880,10 @@ tried first. None of it is reconstructable from the code without repeating the m
 - **Every slow FIELD takes ONE dither whenever it is drawn, and it is not a per-shader decision.**
   An 8-bit framebuffer quantises: Settings over Home measured a 700-row column spanning luma 55.7
   to 59.1 in FOUR levels, treads of 158, 157 and 146 rows. `shaders/dither.glsl` is the answer and
-  `gfx::glsl_dithered!` is how a program gets it — for the four whose ramp is a blur or a
-  whole-screen wash, and deliberately NOT the per-rect `fs_src`/`fs_shadow`, which carried it for
+  `gfx::glsl_dithered!` is how a program gets it — for the programs whose ramp is a blur, a
+  whole-screen wash or a broad shade/gradient field (the scrim layer and `draw_grad4_dithered`
+  joined for Home's backdrop banding, 2026-12-15), and deliberately NOT the per-rect
+  `fs_src`/`fs_shadow`, which carried it for
   two days and cost the hero paging scene 57→50 fps for a branch that answered "no" on every draw.
   `gfx::dither_for_field` is an AREA test only: a field dithers whenever it is drawn, moving or
   not, and every page wash with a gradient dithers on every frame (a wash of one colour has

@@ -779,6 +779,14 @@
     "value": "Collections",
     "description": "browse kind collections"
   },
+  "browse.kind.folders": {
+    "value": "Folders",
+    "description": "Library Show menu row: browse the library by its folders on disk, as Plex's folder view lists them. One short word, beside Movies / TV Shows / Seasons / Episodes."
+  },
+  "browse.kind.folder": {
+    "value": "Folder",
+    "description": "The kind word under a folder tile in the library's folder view, when the caption has no other fact to show. Singular, one short word."
+  },
   "browse.kind.films": {
     "value": "Films",
     "description": "browse kind films"
@@ -2158,6 +2166,10 @@
       "library": "str"
     },
     "description": "Empty collection listing in the selected library"
+  },
+  "browse.library.folder_empty": {
+    "value": "This folder is empty",
+    "description": "Empty read-out in the library's folder view: the folder being browsed (or the library root) holds no subfolders and no items. One short sentence, shown in the middle of the page."
   },
   "browse.livetv.whats_on": {
     "value": "What's on",

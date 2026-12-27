@@ -1016,7 +1016,7 @@ impl Compiled {
     /// **The commands More's root lists as rows** (R2, `docs/hud-plugins.md`, "Reachability over the HUD's state
     /// graph"): each command the package places in no state reachable from the root, in the command table's order,
     /// which is More's order after Quality and Speed. The compiler computes them once, with the same
-    /// walk [`super::check`] reports as [`super::Checked::folds`]; classic's list is empty. Whether a row is
+    /// walk [`super::check`] reports as [`super::Checked::folds`]; classic's list is Info alone. Whether a row is
     /// offered for the content playing is the app's predicate ([`crate::player_hud::command::HudCommand::enabled`]),
     /// asked when the menu opens.
     pub fn folds(&self) -> &[Fold] {

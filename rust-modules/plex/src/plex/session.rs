@@ -63,11 +63,11 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, stored_marker_grants, stored_server_catalog, stored_watch_party_notice, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleFontPref, SubtitleForceBottomPref, SubtitleOutlineTonePref, SubtitleOutlineWidthPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Mutex;
 use std::collections::BTreeMap;
 use serde_json::Value;
@@ -1069,35 +1069,50 @@ impl SubtitleTone {
 /// The persisted typeface of the client-rendered text subtitles — one per PROFILE, like
 /// [`SubtitleTone`]. The synthesized text-subtitle style names it (`media::player::text_style`'s
 /// `FontFace` holds each face's family, file and metrics); authored ASS/SSA keeps its own fonts and
-/// picture subtitles have none. Absence is `Inter`, the face every build before this preference
-/// drew. `LgDisplay` is the television's own system typeface, read from the set's font directory
-/// rather than shipped; a set without it draws Inter. `Arimo` (Arial's metrics, the classic subtitle
-/// look) is the one face the package ships for this, covering Latin, Greek, Cyrillic and Hebrew. A
+/// picture subtitles have none. Absence is `BeVietnamPro` (the owner removed Inter and Arimo
+/// from the choices 2026-12-15; a saved pick of either reads as the default). `LgDisplay` is the
+/// television's own system typeface, read from the set's font directory rather than shipped; a
+/// set without it draws Inter. The faces the package ships for this are `BeVietnamPro` (Latin
+/// and Vietnamese), `Roboto` (Latin, Greek, Cyrillic and Vietnamese), `Montserrat` and `Nunito`
+/// (Latin, Vietnamese and Cyrillic). A
 /// letter a face lacks is drawn in Inter or the Noto faces. Spelling on disk is explicit, like every
 /// other persisted ladder here.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubtitleFont {
-    #[default]
+    /// No longer offered (owner removed it 2026-12-15): kept as the renderer's
+    /// built-in fallback face and so a saved `"inter"` still parses; the soft
+    /// preference reader maps it to the default.
     #[serde(rename = "inter")]
     Inter,
     #[serde(rename = "lg_display")]
     LgDisplay,
+    /// No longer offered (owner removed it 2026-12-15): kept so a saved
+    /// `"arimo"` still parses; the soft preference reader maps it to the default.
     #[serde(rename = "arimo")]
     Arimo,
+    #[default]
+    #[serde(rename = "be_vietnam_pro")]
+    BeVietnamPro,
+    #[serde(rename = "roboto")]
+    Roboto,
+    #[serde(rename = "montserrat")]
+    Montserrat,
+    #[serde(rename = "nunito")]
+    Nunito,
 }
 
 impl SubtitleFont {
     /// Every face, in the order the subtitle style page's Font row steps through them.
-    pub const LADDER: [SubtitleFont; 3] = [SubtitleFont::Inter, SubtitleFont::LgDisplay, SubtitleFont::Arimo];
+    pub const LADDER: [SubtitleFont; 5] = [SubtitleFont::LgDisplay, SubtitleFont::BeVietnamPro, SubtitleFont::Roboto, SubtitleFont::Montserrat, SubtitleFont::Nunito];
 
-    /// An in-memory index back to a face (the live cell packs it): out of range is `Inter`, never a
-    /// neighbouring face, for the reason [`SubtitleTone::from_index`] gives.
+    /// An in-memory index back to a face (the live cell packs it): out of range is the default
+    /// (`BeVietnamPro`), never a neighbouring face, for the reason [`SubtitleTone::from_index`] gives.
     pub fn from_index(i: u8) -> SubtitleFont {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
     }
 
     pub fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&f| f == self).unwrap_or(0) as u8
+        Self::LADDER.iter().position(|&f| f == self).unwrap_or(1) as u8
     }
 }
 
@@ -1364,6 +1379,218 @@ impl<'de> Deserialize<'de> for SubtitlePosition {
             },
             Wire::Px(px) => Ok(Self::from_gap_px(px.min(u32::MAX as u64) as u32)),
         }
+    }
+}
+
+/// The persisted colour of the outline drawn around client-rendered subtitle text — one per
+/// profile, like [`SubtitleTone`]. Absence is [`Self::Black`], the outline every build before
+/// this preference drew (the synthesized header's `&H26000000`: black at 85% opacity, and the
+/// drawn caption's `scrim_black(0.85)`). Unlike the text tone this is a colour wheel, not a
+/// brightness ladder: the outline's job is separation from the picture, and a viewer who picks
+/// yellow text asks for a contrasting edge. The pick reaches a synthesized text header as its
+/// `OutlineColour`, an authored script's white-primary styles the same way its text colour
+/// does (`plx_media::player::ass_ink`, and only off the default, so an untouched pick leaves an
+/// authored header byte for byte), and the client's own drawn caption as its outline ink.
+/// Spelling on disk is explicit, like every other persisted ladder here.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleOutlineTone {
+    #[default]
+    #[serde(rename = "black")]
+    Black,
+    #[serde(rename = "white")]
+    White,
+    #[serde(rename = "yellow")]
+    Yellow,
+    #[serde(rename = "red")]
+    Red,
+    #[serde(rename = "green")]
+    Green,
+    #[serde(rename = "blue")]
+    Blue,
+    #[serde(rename = "grey")]
+    Grey,
+}
+
+impl SubtitleOutlineTone {
+    /// Every rung, in the order the style page's swatches and the player's row step through them.
+    pub const LADDER: [SubtitleOutlineTone; 7] = [
+        SubtitleOutlineTone::Black,
+        SubtitleOutlineTone::White,
+        SubtitleOutlineTone::Yellow,
+        SubtitleOutlineTone::Red,
+        SubtitleOutlineTone::Green,
+        SubtitleOutlineTone::Blue,
+        SubtitleOutlineTone::Grey,
+    ];
+
+    /// Canonical English label for diagnostics; localized rows map the typed tone through the
+    /// UI catalog, as [`SubtitleTone::label`] documents.
+    pub fn label(self) -> &'static str {
+        match self {
+            SubtitleOutlineTone::Black => "Black",
+            SubtitleOutlineTone::White => "White",
+            SubtitleOutlineTone::Yellow => "Yellow",
+            SubtitleOutlineTone::Red => "Red",
+            SubtitleOutlineTone::Green => "Green",
+            SubtitleOutlineTone::Blue => "Blue",
+            SubtitleOutlineTone::Grey => "Gray",
+        }
+    }
+
+    /// An in-memory index back to a rung — out of range is `Black`, never a neighbouring rung,
+    /// for the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
+    pub fn from_index(i: u8) -> SubtitleOutlineTone {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&t| t == self).unwrap_or(0) as u8
+    }
+
+    /// The colour this rung paints the outline in, as 8-bit sRGB. Black is the historical
+    /// outline; the rest are full-strength colours, as [`SubtitleTone::Yellow`] is for text.
+    pub const fn rgb8(self) -> [u8; 3] {
+        match self {
+            SubtitleOutlineTone::Black => [0x00, 0x00, 0x00],
+            SubtitleOutlineTone::White => [0xff, 0xff, 0xff],
+            SubtitleOutlineTone::Yellow => [0xff, 0xe6, 0x1a],
+            SubtitleOutlineTone::Red => [0xe6, 0x1a, 0x1a],
+            SubtitleOutlineTone::Green => [0x1a, 0xc8, 0x4a],
+            SubtitleOutlineTone::Blue => [0x2a, 0x6a, 0xff],
+            SubtitleOutlineTone::Grey => [0x8c, 0x8c, 0x8c],
+        }
+    }
+}
+
+/// The persisted thickness of the subtitle outline, in half-units of the synthesized header's
+/// ASS `Outline` width (script units at the 1920x1080 canvas, scaled with the face) — one per
+/// profile, like [`SubtitleTone`]. Absence is [`Self::DEFAULT`], 2.0, the width every build
+/// before this preference drew. The style page offers every [`Self::STEP_HALVES`] from
+/// [`Self::MIN_HALVES`] (0: no outline at all) to [`Self::MAX_HALVES`]. On disk it is the
+/// number of half-units, parsed softly like [`SubtitleSize`]'s px: a value outside the range
+/// is refused, so the field's fallback reads instead of a clamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SubtitleOutlineWidth(u16);
+
+impl Default for SubtitleOutlineWidth {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl SubtitleOutlineWidth {
+    /// The width every build before this preference drew: ASS `Outline` 2.
+    pub const DEFAULT: SubtitleOutlineWidth = SubtitleOutlineWidth(4);
+    /// No outline: the header's `Outline` is 0 and the drawn caption gets no offset copies.
+    pub const MIN_HALVES: u16 = 0;
+    /// The thickest outline the style page offers: ASS `Outline` 6.
+    pub const MAX_HALVES: u16 = 12;
+    /// One Left/Right step of the style page: half a script unit.
+    pub const STEP_HALVES: u16 = 1;
+
+    /// The width of `halves` half-units, clamped to the offered range.
+    pub const fn from_halves(halves: u16) -> SubtitleOutlineWidth {
+        let halves = if halves > Self::MAX_HALVES { Self::MAX_HALVES } else { halves };
+        SubtitleOutlineWidth(halves)
+    }
+
+    /// The width in half-units, as stored.
+    pub const fn halves(self) -> u16 {
+        self.0
+    }
+
+    /// The width in ASS `Outline` units (2.0 at the default).
+    pub fn units(self) -> f32 {
+        self.0 as f32 * 0.5
+    }
+
+    /// The width `steps` half-units thicker (thinner, for a negative count), clamped.
+    pub fn stepped(self, steps: i32) -> SubtitleOutlineWidth {
+        Self::from_halves((self.0 as i32 + steps * Self::STEP_HALVES as i32).clamp(0, u16::MAX as i32) as u16)
+    }
+}
+
+impl Serialize for SubtitleOutlineWidth {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SubtitleOutlineWidth {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let halves = u64::deserialize(d)?;
+        if halves <= Self::MAX_HALVES as u64 {
+            Ok(Self(halves as u16))
+        } else {
+            Err(serde::de::Error::custom(format!("subtitle outline width {halves} half-units is outside 0-12")))
+        }
+    }
+}
+
+/// **Force subtitles to the bottom** — one per profile, like [`SubtitleTone`]. Absence is
+/// `Off`, the placement every build before this preference drew: a cue the file puts at the top
+/// (an SRT `{\an8}`, a WebVTT `line:0`, an authored style or `\pos`, a PGS sign) shows there.
+/// `On` moves every cue to the bottom row (its left/centre/right column kept), signs and lyrics
+/// included; a burned-in subtitle is part of the picture and cannot move. Spelling on disk is
+/// explicit, like every other persisted ladder here.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleForceBottom {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "on")]
+    On,
+}
+
+impl SubtitleForceBottom {
+    pub const LADDER: [SubtitleForceBottom; 2] = [SubtitleForceBottom::Off, SubtitleForceBottom::On];
+
+    pub fn from_index(i: u8) -> SubtitleForceBottom {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    pub fn is_on(self) -> bool {
+        self == SubtitleForceBottom::On
+    }
+
+    /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[cfg(test)]
+mod subtitle_force_bottom_tests {
+    use super::SubtitleForceBottom;
+    use crate::plex::session::{effective, own_prefs, put_own, Preferences, SubtitleForceBottomPref};
+
+    #[test]
+    fn force_bottom_defaults_off_soft_parses_and_is_per_profile() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"subtitle_force_bottom": null}),
+            serde_json::json!({"subtitle_force_bottom": "future"}),
+            serde_json::json!({"subtitle_force_bottom": true}),
+        ] {
+            let prefs: Preferences = serde_json::from_value(value).unwrap();
+            assert_eq!(prefs.subtitle_force_bottom, SubtitleForceBottom::Off);
+            let encoded = serde_json::to_value(prefs).unwrap();
+            assert!(encoded.get("subtitle_force_bottom").is_none(), "off is absence on disk");
+        }
+        let prefs: Preferences = serde_json::from_value(serde_json::json!({"subtitle_force_bottom": "on"})).unwrap();
+        assert_eq!(prefs.subtitle_force_bottom, SubtitleForceBottom::On);
+        let mut records = Vec::new();
+        assert!(put_own::<SubtitleForceBottomPref>(&mut records, "alice", "account", SubtitleForceBottom::On));
+        let own = own_prefs(&records, "alice", "account");
+        assert_eq!(effective::<SubtitleForceBottomPref>(&Preferences::default(), own), SubtitleForceBottom::On);
+        let other = own_prefs(&records, "bob", "account");
+        assert_eq!(effective::<SubtitleForceBottomPref>(&Preferences::default(), other), SubtitleForceBottom::Off);
+        let round = serde_json::to_value(&records).unwrap();
+        assert_eq!(round[0]["prefs"]["subtitle_force_bottom"], "on");
     }
 }
 
@@ -1823,50 +2050,99 @@ impl UiResolution {
 /// brighter level than the same white in SDR (the HUD and the captions are graphics; the panel
 /// treats them as part of the HDR scene), so a viewer in a dark room is dazzled by the transport
 /// and the subtitles. This is how far RGB is scaled down then; it never applies to an SDR picture.
-/// Absence is `ThreeQuarters`: the overlay is dimmed to 75% in an HDR picture unless the viewer
-/// chose otherwise (`Full` turns the dim off). The factor is a plain linear multiplier on the sRGB-encoded values (alpha is untouched), which is
+/// The value is a percentage, `0..=100`, stepped by 5 in the picker; absence is `75`, the overlay
+/// dimmed to 75% in an HDR picture unless the viewer chose otherwise (`100` turns the dim off).
+/// The factor is a plain linear multiplier on the sRGB-encoded values (alpha is untouched), which is
 /// the same multiply the painter's `rgb` cascade already is.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HdrOverlayBrightness {
-    #[serde(rename = "full")]
-    Full,
-    #[default]
-    #[serde(rename = "three_quarters")]
-    ThreeQuarters,
-    #[serde(rename = "half")]
-    Half,
+///
+/// Stored as a number since the slider; the old rung spellings still parse (`"full"` is 100,
+/// `"three_quarters"` is 75, `"half"` is 50). Only the step's own rungs are reachable — a number
+/// that is not a multiple of 5 in `0..=100`, or an unknown spelling, is not a value this build
+/// ever wrote, so it fails to parse and the soft-parse wrappers read the default 75 instead,
+/// never a neighbouring value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HdrOverlayBrightness(pub u8);
+
+impl Default for HdrOverlayBrightness {
+    fn default() -> Self {
+        Self(75)
+    }
+}
+
+impl Serialize for HdrOverlayBrightness {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u8(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for HdrOverlayBrightness {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Percent(u8),
+            Named(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            // Only the step's own rungs are reachable: a stored number that is not a
+            // multiple of STEP is garbage from a build that never wrote it (or a hand edit),
+            // so it fails here and the soft-parse wrappers read the default instead.
+            Raw::Percent(n) if n <= 100 && n % Self::STEP == 0 => Ok(Self(n)),
+            Raw::Percent(_) => Err(serde::de::Error::custom(
+                "hdr overlay brightness is not a 5% step in 0..=100",
+            )),
+            Raw::Named(name) => match name.as_str() {
+                "full" => Ok(Self(100)),
+                "three_quarters" => Ok(Self(75)),
+                "half" => Ok(Self(50)),
+                // A numeric string on a rung parses the same way ("80" is 80).
+                _ => name
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n <= 100 && *n % Self::STEP == 0)
+                    .map(Self)
+                    .ok_or_else(|| {
+                        serde::de::Error::custom(format!(
+                            "unknown hdr overlay brightness spelling: {name}"
+                        ))
+                    }),
+            },
+        }
+    }
 }
 
 impl HdrOverlayBrightness {
-    /// Every rung, brightest first — the order the picker lists them in.
-    pub const LADDER: [HdrOverlayBrightness; 3] = [
-        HdrOverlayBrightness::Full,
-        HdrOverlayBrightness::ThreeQuarters,
-        HdrOverlayBrightness::Half,
-    ];
+    /// The ends of the percent range the picker offers.
+    pub const MIN: u8 = 0;
+    pub const MAX: u8 = 100;
+    /// The step the picker moves by, in percent.
+    pub const STEP: u8 = 5;
 
-    /// An in-memory index back to a rung — out of range is the default, never a neighbouring rung, for
-    /// the reason [`SubtitleTone::from_index`] gives: the ladder can grow or shrink.
-    pub fn from_index(i: u8) -> HdrOverlayBrightness {
-        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    /// A percentage, clamped to `0..=100`.
+    pub fn new(percent: u8) -> Self {
+        Self(percent.min(100))
     }
 
-    pub fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&b| b == self).unwrap_or(0) as u8
+    /// One picker step from here, clamped at `0` and `100`; a step that would pass a limit
+    /// stops on it instead.
+    pub fn stepped(self, delta: i8) -> Self {
+        Self(self.0.saturating_add_signed(delta).min(100))
     }
 
-    /// The RGB multiplier this rung applies to an HDR picture's overlay, `1.0` for `Full`.
+    /// The RGB multiplier this value applies to an HDR picture's overlay, `1.0` at 100%.
     pub fn factor(self) -> f32 {
-        match self {
-            HdrOverlayBrightness::Full => 1.0,
-            HdrOverlayBrightness::ThreeQuarters => 0.75,
-            HdrOverlayBrightness::Half => 0.5,
-        }
+        self.0 as f32 / 100.0
     }
 
-    /// The rung's percentage, for its label.
+    /// The percentage, for its label.
     pub fn percent(self) -> i64 {
-        (self.factor() * 100.0).round() as i64
+        self.0 as i64
     }
 }
 

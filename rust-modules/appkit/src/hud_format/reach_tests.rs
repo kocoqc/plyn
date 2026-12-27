@@ -83,7 +83,7 @@ fn builtin_classic_passes_package_invariants() {
     assert!(package.palette.is_empty() && package.assets.is_empty());
     let checked = check(&package);
     assert!(checked.findings.is_empty(), "{}", dump(&checked.findings));
-    assert_eq!(checked.folds, [], "classic passes as it is: nothing folds");
+    assert_eq!(checked.folds, [fold("toggle_section", Some("info"))], "classic passes as it is: only Info folds, into More");
 }
 
 #[test]
@@ -134,9 +134,10 @@ fn a_section_row_folds_only_for_a_section_the_package_lays_out() {
 #[test]
 fn the_state_enumeration_is_bounded_and_deterministic() {
     // Classic varies chapters and navigation-pair availability: four valuations. Its episode
-    // paint is live, so it adds no content axis. Chapters absent: three compact slots plus Info;
-    // chapters present: also Chapters. (3 + 1) x 2 + (3 + 2) x 2.
-    assert_eq!(check(&package(CLASSIC)).states, 18);
+    // paint is live, so it adds no content axis. Info has no opener of classic's own (it folds into
+    // More), so the plain graph holds no Info state: chapters absent, three compact slots; chapters
+    // present, also Chapters. 3 x 2 + (3 + 1) x 2.
+    assert_eq!(check(&package(CLASSIC)).states, 14);
     // Reference places Previous/Next, so it varies pair availability independently of content.
     // Neither real-episode placement nor numeric geometry is declared, so no content axis is needed.
     // Three compact slots plus three non-empty inline subsets gives six states per pair valuation.
@@ -186,7 +187,7 @@ fn every_fixture_passes_r1_and_r2_with_the_states_its_valuations_make() {
     // (fixture, valuations, states): the sum over the valuations of the reachable states. Only the
     // reference moved when a placed previous / next began to name `title.is_episode`; the others either
     // name the condition already (classic) or place neither command. The arithmetic:
-    //   classic     4 valuations: chapters absent (3 + 1) x 2 episode, present (3 + 2) x 2 = 8 + 10 = 18
+    //   classic     4 valuations: chapters absent 3 x 2 episode, present (3 + 1) x 2 = 6 + 8 = 14 (Info folds)
     //   reference   2 valuations (movie, episode) x (3 slots + 3 inline subsets) = 12
     //   minimal     1 valuation, no section laid out: 3 slots
     //   hero-center 1 valuation, modal sections but no opener: 3 slots
@@ -196,7 +197,7 @@ fn every_fixture_passes_r1_and_r2_with_the_states_its_valuations_make() {
     let palette = include_str!("fixtures/palette/hud.json");
     let tabs = include_str!("fixtures/tabs/hud.json");
     for (name, text, valuations, states) in [
-        ("classic", CLASSIC, 4, 18),
+        ("classic", CLASSIC, 4, 14),
         ("reference", REFERENCE, 2, 12),
         ("minimal", MINIMAL, 1, 3),
         ("hero-center", hero, 1, 3),
@@ -288,7 +289,7 @@ fn rows() -> Vec<Row> {
         // R3: an opener with no band to open.
         row(
             "r3_opener_without_a_section_band",
-            c(r#"{ "id": "info", "when": "panel.info", "cells""#, r#"{ "id": "info", "when": "!sections", "cells""#),
+            c(r#"{ "id": "chapters", "when": "panel.chapters", "cells""#, r#"{ "id": "chapters", "when": "!sections", "cells""#),
             &codes::E0802,
             "/layout/block/4/cells/0/segment/items/0/section",
         ),
@@ -517,7 +518,7 @@ fn previous_and_next_not_placed_fold() {
         &format!("{NEXT},\n          "),
         "",
     );
-    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None)]);
+    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None), fold("toggle_section", Some("info"))]);
 }
 
 #[test]
@@ -529,7 +530,7 @@ fn previous_and_next_placed_only_under_chapters_present_fold_too() {
         NEXT,
         &with_when(NEXT, "chapters.present"),
     );
-    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None)]);
+    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None), fold("toggle_section", Some("info"))]);
 }
 
 #[test]
@@ -540,7 +541,7 @@ fn previous_and_next_gated_on_content_fold_for_a_pair_without_episode_metadata()
         NEXT,
         &with_when(NEXT, "title.is_episode"),
     );
-    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None)]);
+    assert_eq!(folds_of(&text), [fold("previous", None), fold("next", None), fold("toggle_section", Some("info"))]);
 }
 
 #[test]
@@ -549,43 +550,34 @@ fn open_tracks_is_one_command_whose_tab_is_an_opening_address() {
           "#;
     let audio = r#"{ "id": "audio", "command": "open_tracks", "tab": "audio", "widget": "disc", "size": 64, "rest": "film", "focus": "accent" },
           "#;
-    assert_eq!(folds_of(&edit(CLASSIC, audio, "")), []);
-    assert_eq!(folds_of(&edit(CLASSIC, subs, "")), []);
+    assert_eq!(folds_of(&edit(CLASSIC, audio, "")), [fold("toggle_section", Some("info"))]);
+    assert_eq!(folds_of(&edit(CLASSIC, subs, "")), [fold("toggle_section", Some("info"))]);
     assert_eq!(
         folds_of(&edit(&edit(CLASSIC, audio, ""), subs, "")),
-        [fold("open_tracks", None)]
+        [fold("open_tracks", None), fold("toggle_section", Some("info"))]
     );
 }
 
 #[test]
-fn a_section_without_an_opener_folds_its_row_and_what_only_its_band_places() {
-    let tab_info = r#"{ "id": "tab_info", "command": "toggle_section", "section": "info", "widget": "pill", "size": 64 },
-          "#;
-    // The Info band stays (R3 only asks that an opener has a band, not the other way round). Without the
-    // tab the section is not reachable by an edge of the graph, so its row folds, and so do the actions
-    // only that band places: a folded row is redundant here, never missing.
-    assert_eq!(
-        folds_of(&edit(CLASSIC, tab_info, "")),
-        [
-            fold("toggle_section", Some("info")),
-            fold("from_beginning", None),
-            fold("go_to_detail", None),
-        ]
-    );
+fn a_section_without_an_opener_folds_only_its_row() {
+    // Classic itself: the Info band stays (R3 only asks that an opener has a band, not the other way
+    // round) and no control of classic's opens it, so its row folds into More. The actions only that
+    // band places do not fold beside it: the folded row reaches them.
+    assert_eq!(folds_of(CLASSIC), [fold("toggle_section", Some("info"))]);
 }
 
 #[test]
 fn the_chapters_opener_is_judged_where_chapters_exist() {
     // `tab_chapters` carries `when: chapters.present` and the command is enabled only for chapters, so it
-    // is placed under every valuation in which it is enabled: nothing folds (the classic fixture).
-    assert_eq!(folds_of(CLASSIC), []);
+    // is placed under every valuation in which it is enabled: Chapters does not fold (only Info does).
+    assert_eq!(folds_of(CLASSIC), [fold("toggle_section", Some("info"))]);
     // Moved behind a condition that is false while chapters exist, it is placed under none of them.
     let text = edit(
         CLASSIC,
         r#""when": "chapters.present", "widget": "pill""#,
         r#""when": "!chapters.present", "widget": "pill""#,
     );
-    assert_eq!(folds_of(&text), [fold("toggle_section", Some("chapters"))]);
+    assert_eq!(folds_of(&text), [fold("toggle_section", Some("chapters")), fold("toggle_section", Some("info"))]);
 }
 
 #[test]

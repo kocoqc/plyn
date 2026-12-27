@@ -112,7 +112,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
         code: "HUD-E1201",
         pointer: "/layout/block/0/cells/1/segment/items/2",
         base: Base::Classic,
-        edits: &[(r#""inset": 13,"#, r#""inset": 213,"#)],
+        edits: &[(r#""inset": { "value": 77, "if": { "chapters.present": 13 } },"#, r#""inset": 213,"#)],
         langs: &[],
         skew: 0.0,
         also: &[

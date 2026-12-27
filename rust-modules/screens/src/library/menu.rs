@@ -384,14 +384,15 @@ fn type_section(title: &str, section_kind: SecKind, current: LibraryType, offere
     section
 }
 
-fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: bool) -> MenuDraft {
+fn filter_draft(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: bool, country: bool) -> MenuDraft {
     let mut stamp = Stamp::default();
-    let section = filter_section(unwatched, genre, genres_supported, &mut stamp);
+    let section = filter_section(unwatched, genre, genres_supported, country, &mut stamp);
     MenuDraft { stamp: stamp.finish(), form: MenuForm::new().section(section), selected: None, title: String::new() }
 }
 
-/// The Unwatched toggle and the Genre row, stamped into `stamp`.
-fn filter_section(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: bool, stamp: &mut Stamp) -> MenuSection {
+/// The Unwatched toggle, the Genre row and — only while Home's Vietnamese row opened this
+/// listing — the country toggle that clears that filter, stamped into `stamp`.
+fn filter_section(unwatched: bool, genre: Option<&GenreEntry>, genres_supported: bool, country: bool, stamp: &mut Stamp) -> MenuSection {
     let mut section = MenuSection::new(plx_os::i18n::msg::browse_library_filter()).item_keyed(
         "unwatched".into(),
         RowKey(0),
@@ -407,8 +408,20 @@ fn filter_section(unwatched: bool, genre: Option<&GenreEntry>, genres_supported:
         // a drill-in: the menu pushes the genre page (and the row wears the drill-in chevron)
         section = section.item_keyed("genre".into(), RowKey(0), RowKind::Nav(LibraryMenuKind::Genre), Action::Genre, row);
     }
+    if country {
+        // The label names the filter as the row that set it does ("Phim Việt Nam"); there is
+        // no Vietnamese locale to localize it through, and no other country is ever set.
+        section = section.item_keyed(
+            "country".into(),
+            RowKey(0),
+            RowKind::Toggle,
+            Action::Edit(QueryEdit::Country(None)),
+            Row::new("Việt Nam").toggle(true),
+        );
+    }
     stamp.tag(9);
     stamp.bool(genres_supported);
+    stamp.bool(country);
     stamp.bool(unwatched);
     stamp.tag(u8::from(genre.is_some()));
     if let Some(genre) = genre {
@@ -428,6 +441,7 @@ fn sort_filter_draft(
     sort_desc: bool,
     genre: Option<&GenreEntry>,
     unwatched: bool,
+    country: bool,
     _directory: DirectoryView<'_>,
 ) -> MenuDraft {
     let mut stamp = Stamp::default();
@@ -440,9 +454,14 @@ fn sort_filter_draft(
         form = form.section(type_section(plx_os::i18n::msg::library_header_show(), section_kind,
             current, &shown, &mut stamp, &mut selected));
     }
+    // A folder listing is in the server's on-disk order: no sort or filter applies, so the
+    // menu is the Show section alone — the way back to a flat listing.
+    if current == LibraryType::Folders {
+        return MenuDraft { stamp: stamp.finish(), form, selected, title: String::new() };
+    }
     form = form.section(sort_section(plx_os::i18n::msg::browse_library_sort(), sorts, sort_index,
         sort_desc, &mut stamp, &mut selected));
-    form = form.section(filter_section(unwatched, genre, current == LibraryType::Primary, &mut stamp));
+    form = form.section(filter_section(unwatched, genre, current == LibraryType::Primary, country, &mut stamp));
     MenuDraft { stamp: stamp.finish(), form, selected, title: String::new() }
 }
 
@@ -503,18 +522,27 @@ fn draft_for(
         LibraryMenuKind::SortFilter => plx_os::i18n::msg::library_header_sort_filter(),
     };
     let mut section = MenuSection::new(title);
+    // The standalone Sort, Filter and Genre pages have nothing to offer a folder listing;
+    // they open as the Sort & Filter menu does there (Show alone), never as empty pages.
+    if listing.library_type() == LibraryType::Folders
+        && matches!(kind, LibraryMenuKind::Sort | LibraryMenuKind::Filter | LibraryMenuKind::Genre)
+    {
+        return sort_filter_draft(listing_kind(listing, directory), listing.library_type(), listing.sorts(),
+            listing.sort_index(), listing.sort_desc(), listing.genre(),
+            desired_unwatched.unwrap_or(listing.unwatched()), listing.country().is_some(), directory);
+    }
     match kind {
         LibraryMenuKind::Type => return type_draft(listing_kind(listing, directory), listing.library_type()),
         LibraryMenuKind::Sort => {
             return sort_draft(listing.sorts(), listing.sort_index(), listing.sort_desc());
         }
         LibraryMenuKind::Filter => {
-            return filter_draft(desired_unwatched.unwrap_or(listing.unwatched()), listing.genre(), listing.library_type() == LibraryType::Primary);
+            return filter_draft(desired_unwatched.unwrap_or(listing.unwatched()), listing.genre(), listing.library_type() == LibraryType::Primary, listing.country().is_some());
         }
         LibraryMenuKind::SortFilter => {
             return sort_filter_draft(listing_kind(listing, directory), listing.library_type(), listing.sorts(),
                 listing.sort_index(), listing.sort_desc(), listing.genre(),
-                desired_unwatched.unwrap_or(listing.unwatched()), directory);
+                desired_unwatched.unwrap_or(listing.unwatched()), listing.country().is_some(), directory);
         }
         LibraryMenuKind::Genre => {
             return genre_draft(listing.genres(), listing.genre());
@@ -1107,11 +1135,12 @@ impl LibraryLike for HostFixture {
             .collect();
         page(
             LibraryMenuKind::SortFilter,
-            sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, DirectoryView::empty_for_test()),
+            sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, false, DirectoryView::empty_for_test()),
             &[
                 ("type.0", Role::Row),
                 ("type.1", Role::Row),
                 ("type.2", Role::Row),
+                ("type.3", Role::Row),
                 ("sort.0", Role::Row),
                 ("sort.1", Role::Row),
                 ("sort.2", Role::Row),
@@ -1141,8 +1170,7 @@ impl LibraryLike for HostFixture {
                 .map(|key| SortEntry { key: (*key).into(), desc_key: String::new(), title: (*key).into(), default_desc: false })
                 .collect();
             let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::SortFilter, [0; 4]));
-            menu.apply_draft(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false,
-                DirectoryView::empty_for_test()));
+            menu.apply_draft(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false, false, DirectoryView::empty_for_test()));
             with_cx(|cx| listed(&menu, cx).into_iter().map(|(id, _)| id).collect::<Vec<_>>())
         };
         assert_eq!(ids(&["titleSort", "year"]), ids(&["addedAt", "rating"]), "the server's keys are not in the ids");
@@ -1243,12 +1271,12 @@ impl LibraryLike for HostFixture {
 
     #[test]
     fn tv_type_menu_checks_and_commits_each_granularity() {
-        let types = [LibraryType::Primary, LibraryType::Seasons, LibraryType::Episodes, LibraryType::Collections];
+        let types = [LibraryType::Primary, LibraryType::Seasons, LibraryType::Episodes, LibraryType::Collections, LibraryType::Folders];
         for (selected, current) in types.into_iter().enumerate() {
             let draft = lay(type_draft(SecKind::Show, current));
             assert_eq!(draft.selected, selected as i32);
             assert_eq!(draft.sections[0].rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
-                ["TV Shows", "Seasons", "Episodes", "Collections"]);
+                ["TV Shows", "Seasons", "Episodes", "Collections", "Folders"]);
             for (index, row) in draft.sections[0].rows.iter().enumerate() {
                 assert_eq!(row.checked, index == selected);
             }
@@ -1259,12 +1287,12 @@ impl LibraryLike for HostFixture {
     }
 
     #[test]
-    fn movie_type_menu_offers_movies_and_collections() {
-        for (selected, current) in [LibraryType::Primary, LibraryType::Collections].into_iter().enumerate() {
+    fn movie_type_menu_offers_movies_collections_and_folders() {
+        for (selected, current) in [LibraryType::Primary, LibraryType::Collections, LibraryType::Folders].into_iter().enumerate() {
             let draft = lay(type_draft(SecKind::Movie, current));
             assert_eq!(draft.selected, selected as i32);
             assert_eq!(draft.sections[0].rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
-                ["Movies", "Collections"]);
+                ["Movies", "Collections", "Folders"]);
             assert!(matches!(draft.rows[selected].1, Action::Edit(QueryEdit::LibraryType(kind)) if kind == current));
         }
         // The same checked row names a different menu in the other kind of library.
@@ -1278,14 +1306,14 @@ impl LibraryLike for HostFixture {
             id: "7".into(),
             title: "Drama".into(),
         };
-        let all = lay(filter_draft(false, None, true));
+        let all = lay(filter_draft(false, None, true, false));
         assert_eq!(all.sections[0].rows[1].value.as_deref(), Some("All"));
         assert!(matches!(
             all.rows[0].1,
             Action::Edit(QueryEdit::Unwatched(true))
         ));
 
-        let filtered = lay(filter_draft(true, Some(&drama), true));
+        let filtered = lay(filter_draft(true, Some(&drama), true, false));
         assert_eq!(filtered.sections[0].rows[1].value.as_deref(), Some("Drama"));
         assert!(filtered.sections[0].rows[0].toggle == Some(true));
         assert!(matches!(
@@ -1293,6 +1321,15 @@ impl LibraryLike for HostFixture {
             Action::Edit(QueryEdit::Unwatched(false))
         ));
         assert_ne!(all.stamp, filtered.stamp);
+
+        // The country filter Home's Vietnamese row set shows its own toggle, clearing it;
+        // without the filter there is no such row.
+        let country = lay(filter_draft(false, None, true, true));
+        let row = country.rows.iter().find(|(identity, _, _)| identity == "country")
+            .expect("country row while the filter is on");
+        assert!(matches!(row.1, Action::Edit(QueryEdit::Country(None))));
+        assert!(!all.rows.iter().any(|(identity, _, _)| identity == "country"));
+        assert_ne!(all.stamp, country.stamp);
     }
 
     fn source_sections() -> (Vec<SrcGroup>, Vec<plx_data::browse::view::SectionView>) {
@@ -1463,7 +1500,7 @@ impl LibraryLike for HostFixture {
         let sorts: Vec<_> = (0..20).map(|i| SortEntry { key: format!("sort{i}"), desc_key: String::new(), title: format!("Sort {i}"), default_desc: false }).collect();
         let mut menu = LibraryMenu::new(EntryId(7), menu_arg(LibraryMenuKind::SortFilter, [0; 4]));
         let draft = |unwatched| sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false,
-            None, unwatched, DirectoryView::empty_for_test());
+            None, unwatched, false, DirectoryView::empty_for_test());
         menu.apply_draft(draft(false));
         let index = menu.menu.form().index_of(&"unwatched".to_owned()).unwrap();
         menu.menu.form_mut().table.sel = index as i32;
@@ -1674,7 +1711,7 @@ impl LibraryLike for HostFixture {
             opener: Some((EntryId(3), 5)),
         };
         let mut menu = LibraryMenu::new(EntryId(7), arg);
-        menu.apply_draft(filter_draft(false, None, true));
+        menu.apply_draft(filter_draft(false, None, true, false));
         let before = menu.frame(&FixtureMeasure);
         let plate = Rect::new(1640.0, 108.0, 150.0, 56.0);
         <LibraryMenu as Screen<HostFixture>>::opener_rect(&mut menu, plate);
@@ -1695,7 +1732,7 @@ impl LibraryLike for HostFixture {
             opener,
         };
         let mut menu = LibraryMenu::new(EntryId(7), arg(LibraryMenuKind::SortFilter, Some((EntryId(3), 5))));
-        menu.apply_draft(filter_draft(false, None, true));
+        menu.apply_draft(filter_draft(false, None, true, false));
         let frame = menu.frame(&FixtureMeasure);
         // NV1: the near edge IS the opener's outer edge (the focused pill, 1792), not the header's
         // text edge 1771 that sits 21 px inside the control's plate.
@@ -1830,7 +1867,7 @@ impl LibraryLike for HostFixture {
             opener: Some((EntryId(3), 5)),
         };
         let mut menu = LibraryMenu::new(EntryId(7), arg);
-        menu.apply_draft(filter_draft(false, None, true));
+        menu.apply_draft(filter_draft(false, None, true, false));
         let frame = menu.frame(&FixtureMeasure);
         let pill = 400.0 + 2.0 * plx_ui::widgets::PILL_FOCUS_OUTSET;
         assert!(frame.w >= pill, "the panel {} is narrower than its control's pill {pill}", frame.w);
@@ -1863,25 +1900,33 @@ impl LibraryLike for HostFixture {
         plx_ui::table::assert_no_fit_failures(&out);
     }
 
-    /// **The one Sort & Filter popover's sections** (redesign spec, "Header"): Show appears only when
-    /// the library offers more than one type besides Collections (TV: Shows / Seasons / Episodes),
-    /// and never lists Collections itself; Sort and Filter always follow, then the Favorite
-    /// libraries row in a block of its own (no heading).
+    /// **The one Sort & Filter popover's sections** (redesign spec, "Header"): Show lists the
+    /// types besides Collections (TV: Shows / Seasons / Episodes / Folders, Movies: Movies /
+    /// Folders) and never Collections itself; Sort and Filter follow — except in the Folders
+    /// listing, where neither applies and Show stands alone.
     #[test]
     fn sort_and_filter_menu_sections_follow_the_library_kind() {
         let sorts = vec![SortEntry { key: "titleSort".into(), desc_key: String::new(), title: "Title".into(), default_desc: false }];
         let titles = |draft: MenuDraft| -> Vec<String> { lay(draft).sections.iter().map(|s| s.header.clone()).collect() };
         let dir = DirectoryView::empty_for_test();
-        let show = titles(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, dir));
-        let movie = titles(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false, dir));
+        let show = titles(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, false, dir));
+        let movie = titles(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false, false, dir));
         assert_eq!(show.len(), 3, "TV libraries open only Show, Sort and Filter");
         assert_eq!(show[0], plx_os::i18n::msg::library_header_show());
-        assert_eq!(movie.len(), 2, "a Movies library has one type to show, so no Show section");
-        assert_eq!(movie[0], plx_os::i18n::msg::browse_library_sort());
-        let laid = lay(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, dir));
+        assert_eq!(movie.len(), 3, "a Movies library shows Movies and Folders, then Sort and Filter");
+        assert_eq!(movie[0], plx_os::i18n::msg::library_header_show());
+        let folders = lay(sort_filter_draft(SecKind::Movie, LibraryType::Folders, &[], 0, false, None, false, false, dir));
+        assert_eq!(folders.sections.len(), 1, "in Folders the menu is Show alone");
+        assert_eq!(folders.sections[0].rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
+            ["Movies", "Folders"]);
+        assert!(folders.sections[0].rows[1].checked);
+        let tv_folders = lay(sort_filter_draft(SecKind::Show, LibraryType::Folders, &[], 0, false, None, false, false, dir));
+        assert_eq!(tv_folders.sections[0].rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
+            ["TV Shows", "Seasons", "Episodes", "Folders"]);
+        let laid = lay(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, false, dir));
         assert!(!laid.rows.iter().any(|(id, ..)| id == &format!("type:{}", LibraryType::Collections.code())), "Collections has its own control");
-        assert_ne!(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, dir).stamp,
-            sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, true, dir).stamp);
+        assert_ne!(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, false, false, dir).stamp,
+            sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 0, false, None, true, false, dir).stamp);
     }
 
     /// The two-server fixture of the Sources tests plus a third library, the friend's "Anime
@@ -1916,7 +1961,7 @@ impl LibraryLike for HostFixture {
         let _guard = plx_base::testlock::serial();
         let directory = switcher_directory(SourceState::Reachable);
         let sorts = vec![SortEntry { key: "titleSort".into(), desc_key: String::new(), title: "Title".into(), default_desc: false }];
-        let laid = lay(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false, directory.view()));
+        let laid = lay(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, false, None, false, false, directory.view()));
         assert!(!laid.rows.iter().any(|(_, action, _)|
             matches!(action, Action::Select(_) | Action::Recheck | Action::Favourites)));
     }
@@ -2111,13 +2156,13 @@ impl LibraryLike for HostFixture {
             let drafts = [
                 ("sort asc", lay(sort_draft(&sorts, 1, false))),
                 ("sort desc", lay(sort_draft(&sorts, 0, true))),
-                ("filter all", lay(filter_draft(false, None, true))),
-                ("filter genre", lay(filter_draft(true, Some(&genres[0]), true))),
-                ("filter no genres", lay(filter_draft(false, None, false))),
+                ("filter all", lay(filter_draft(false, None, true, false))),
+                ("filter genre", lay(filter_draft(true, Some(&genres[0]), true, false))),
+                ("filter no genres", lay(filter_draft(false, None, false, false))),
                 ("genre all", lay(genre_draft(&genres, None))),
                 ("genre one", lay(genre_draft(&genres, Some(&genres[0])))),
-                ("sort & filter show", lay(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 1, false, Some(&genres[0]), true, DirectoryView::empty_for_test()))),
-                ("sort & filter movie", lay(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, true, None, false, DirectoryView::empty_for_test()))),
+                ("sort & filter show", lay(sort_filter_draft(SecKind::Show, LibraryType::Primary, &sorts, 1, false, Some(&genres[0]), true, false, DirectoryView::empty_for_test()))),
+                ("sort & filter movie", lay(sort_filter_draft(SecKind::Movie, LibraryType::Primary, &sorts, 0, true, None, false, false, DirectoryView::empty_for_test()))),
                 ("library options", switcher_menu(&switcher_directory(SourceState::Reachable))),
                 ("library options unauthorized", switcher_menu(&switcher_directory(SourceState::Unauthorized))),
                 ("library options unreachable", switcher_menu(&switcher_directory(SourceState::Unreachable))),

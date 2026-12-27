@@ -373,6 +373,17 @@ impl Shelf {
         self.on_holding(ev, cx, src, fx, Some(held))
     }
 
+    /// The owner moved its held selection to card `to` deliberately (a key
+    /// walked it while the engine's focus stands elsewhere): the next
+    /// [`on_held`] tick grows that card from rest and lets the one it left
+    /// go, exactly as a deliberate focus move does, instead of reading the
+    /// change as a content landing that carries the pop and scroll with it.
+    pub fn held_moved(&mut self, to: usize) {
+        self.seen = Seen::Deliberate(to);
+        self.returning = false;
+        self.row.unfree();
+    }
+
     fn on_holding<H: Host, S: CardSource<H>>(
         &mut self,
         ev: &ScreenEvent<H>,
@@ -903,6 +914,13 @@ impl Shelf {
         self.paint_resting_at(f, p, src, at, focus);
     }
 
+    /// [`paint_resting`] with the held card named by the caller ([`paint_held`]'s
+    /// split half, for a screen that paints every shelf's resting cards before
+    /// any shelf's held one).
+    pub fn paint_resting_held<H: Host, S: CardSource<H>>(&self, f: &DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame, focus: Option<usize>) {
+        self.paint_resting_at(f, p, src, at, focus);
+    }
+
     fn paint_resting_at<H: Host, S: CardSource<H>>(&self, f: &DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame, focus: Option<usize>) {
         let n = src.len();
         let pressed = super::pressed_index(f.cx, self.entry, src);
@@ -984,6 +1002,12 @@ impl Shelf {
     /// viewport and `CULL_RECT`.
     pub fn paint_focused<H: Host, S: CardSource<H>>(&self, f: &DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame) {
         let focus = super::focused_index(&f.focus, self.entry, src);
+        self.paint_focused_at(f, p, src, at, focus);
+    }
+
+    /// [`paint_focused`] with the held card named by the caller
+    /// ([`paint_resting_held`]'s other half).
+    pub fn paint_focused_held<H: Host, S: CardSource<H>>(&self, f: &DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame, focus: Option<usize>) {
         self.paint_focused_at(f, p, src, at, focus);
     }
 

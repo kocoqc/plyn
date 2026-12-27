@@ -15,6 +15,8 @@ pub(crate) enum Pill {
     LiveTv,
     Watchlist,
     Search,
+    /// The library-scan action after Search: a strip member, never a page's own pill.
+    Scan,
 }
 
 /// The strip's destination keys in strip order: Home, one key per type pill, Live TV when tunable
@@ -29,6 +31,7 @@ fn strip_keys(directory: DirectoryView<'_>, live_tv: bool) -> Vec<u32> {
     if live_tv { keys.push(widgets::TAB_KEY_LIVETV); }
     keys.push(widgets::TAB_KEY_WATCHLIST);
     keys.push(widgets::TAB_KEY_SEARCH);
+    keys.push(widgets::TAB_KEY_SCAN);
     keys
 }
 
@@ -44,6 +47,7 @@ fn pill_in(i: usize, keys: &[u32]) -> Pill {
         Some(widgets::TAB_KEY_LIVETV) => Pill::LiveTv,
         Some(widgets::TAB_KEY_WATCHLIST) => Pill::Watchlist,
         Some(widgets::TAB_KEY_SEARCH) => Pill::Search,
+        Some(widgets::TAB_KEY_SCAN) => Pill::Scan,
         _ => Pill::Home,
     }
 }
@@ -60,6 +64,7 @@ fn pill_index(pill: Pill, keys: &[u32]) -> Option<usize> {
         Pill::LiveTv => widgets::TAB_KEY_LIVETV,
         Pill::Watchlist => widgets::TAB_KEY_WATCHLIST,
         Pill::Search => widgets::TAB_KEY_SEARCH,
+        Pill::Scan => widgets::TAB_KEY_SCAN,
     };
     keys.iter().position(|&k| k == key)
 }
@@ -140,6 +145,7 @@ impl ChromeSnapshot {
                 widgets::TAB_KEY_SHOWS => TabFace::Label(plx_os::i18n::msg::browse_kind_tv_shows().into()),
                 widgets::TAB_KEY_LIVETV => TabFace::Label(plx_os::i18n::msg::browse_chrome_live_tv().into()),
                 widgets::TAB_KEY_WATCHLIST => TabFace::Icon(Icon::Bookmark),
+                widgets::TAB_KEY_SCAN => TabFace::Icon(Icon::Restart),
                 _ => TabFace::Icon(Icon::Search),
             }).collect();
             self.widths = widgets::tab_widths(&self.faces, measure);
@@ -438,34 +444,39 @@ mod tests {
         };
         snapshot.refresh(&plx_ui::fixture::FixtureMeasure, directory.view(), true);
         assert_eq!(snapshot.keys, vec![widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES,
-            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH]);
+            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH,
+            widgets::TAB_KEY_SCAN]);
         let words: Vec<&str> = snapshot.faces.iter().filter_map(|face| match face {
             TabFace::Label(word) => Some(word.as_str()),
             TabFace::Icon(_) => None,
         }).collect();
         assert_eq!(&words[..4], &["Home", "Movies", "TV Shows", "Live TV"]);
-        assert_eq!(snapshot.faces.last(), Some(&TabFace::Icon(Icon::Search)));
-        assert_eq!(snapshot.faces[snapshot.faces.len() - 2], TabFace::Icon(Icon::Bookmark),
+        assert_eq!(snapshot.faces.last(), Some(&TabFace::Icon(Icon::Restart)),
+            "the library-scan mark sits just after Search");
+        assert_eq!(snapshot.faces[snapshot.faces.len() - 2], TabFace::Icon(Icon::Search));
+        assert_eq!(snapshot.faces[snapshot.faces.len() - 3], TabFace::Icon(Icon::Bookmark),
             "the Watchlist bookmark sits just before Search");
         let mut members = Vec::new();
         snapshot.members(0, None, 0.0, &mut members);
         assert_eq!(members.iter().map(|member| member.elem).collect::<Vec<_>>(),
             vec![widgets::TAB_KEY_CHIP, widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES,
-                widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH]);
+                widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH,
+            widgets::TAB_KEY_SCAN]);
     }
 
     #[test]
     fn every_projected_pill_round_trips_by_stable_section_identity() {
         use plx_data::stores::browse::SecKind::{Movie, Show};
         let keys = [widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES, widgets::TAB_KEY_SHOWS,
-            widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH];
+            widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH,
+            widgets::TAB_KEY_SCAN];
         assert_eq!(pill_in(0, &keys), Pill::Home);
         assert_eq!(pill_in(1, &keys), Pill::Section(Movie));
         assert_eq!(pill_in(2, &keys), Pill::Section(Show));
         assert_eq!(pill_in(3, &keys), Pill::LiveTv);
         assert_eq!(pill_in(4, &keys), Pill::Watchlist);
         assert_eq!(pill_in(5, &keys), Pill::Search);
-        assert_eq!(pill_in(6, &keys), Pill::Home);
+        assert_eq!(pill_in(6, &keys), Pill::Scan);
         for i in 0..keys.len() {
             assert_eq!(pill_index(pill_in(i, &keys), &keys), Some(i));
         }
@@ -492,13 +503,16 @@ mod tests {
         let directory = directory(&[SecKind::Movie, SecKind::Show]);
         let view = directory.view();
         assert_eq!(strip_keys(view, true), vec![widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES,
-            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH]);
+            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH,
+            widgets::TAB_KEY_SCAN]);
         assert_eq!(pill_of(view, true, Pill::LiveTv), Some(3));
         assert_eq!(pill_of(view, true, Pill::Watchlist), Some(4));
         assert_eq!(pill_of(view, true, Pill::Search), Some(5));
         assert_eq!(pill_at(view, true, 3), Pill::LiveTv);
         assert_eq!(pill_at(view, true, 4), Pill::Watchlist);
         assert_eq!(pill_at(view, true, 5), Pill::Search);
+        assert_eq!(pill_of(view, true, Pill::Scan), Some(6));
+        assert_eq!(pill_at(view, true, 6), Pill::Scan);
     }
 
     #[test]
@@ -506,7 +520,8 @@ mod tests {
         let directory = directory(&[SecKind::Movie, SecKind::Show]);
         let view = directory.view();
         assert_eq!(strip_keys(view, false), vec![widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES,
-            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH]);
+            widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH,
+            widgets::TAB_KEY_SCAN]);
         assert_eq!(pill_of(view, false, Pill::LiveTv), None);
         assert_eq!(pill_of(view, false, Pill::Watchlist), Some(3));
         assert_eq!(pill_of(view, false, Pill::Search), Some(4));

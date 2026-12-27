@@ -143,6 +143,11 @@ fn frozen_classic_geometry(key: &str) -> HudGeometry {
     let line = FROZEN_CLASSIC_GEOMETRY.lines().find(|l| l.split('\t').next() == Some(key)).unwrap_or_else(|| panic!("no frozen case {key}"));
     let mut cols = line.split('\t').skip(1);
     let mut g = frozen_base();
+    // The tab row stands only when the Chapters pill does (Info folded into More): without chapters the
+    // segment is empty and its rect has no height, the block's inset holding the bar where it was.
+    if key.contains("chapters=false") {
+        g.tab_row.h = 0.0;
+    }
     for (i, item) in cols.next().expect("items").split('|').enumerate() {
         g.items[i] = frozen_rect(item);
     }
@@ -272,13 +277,15 @@ fn compiled_classic_band_is_the_classic_band() {
 }
 
 #[test]
-fn compiled_classic_has_the_states_reach_counts() {
-    // classic: 18 (see `reach_tests`). The reference places `previous` and `next`, so it has the movie form
-    // and the episode form, 2 valuations x 6 states = 12 (the compact state under three slots, plus the
-    // three non-empty subsets of its two inline sections). Minimal places neither: 1 x 3.
-    for (name, text, states) in [("classic", CLASSIC, 18), ("reference", REFERENCE, 12), ("minimal", MINIMAL, 3)] {
-        assert_eq!(build(text, &FM).states().len(), states, "{name}");
-        assert_eq!(check(&package(text)).states, states, "{name}");
+fn compiled_classic_has_the_states_reach_counts_plus_its_fold_opened_info() {
+    // classic: reach's plain graph is 14 (Info has no opener of classic's own), and the compiler also
+    // walks the Info states its folded More row opens: 18 compiled. The reference places `previous` and
+    // `next`, so it has the movie form and the episode form, 2 valuations x 6 states = 12 (the compact
+    // state under three slots, plus the three non-empty subsets of its two inline sections). Minimal
+    // places neither: 1 x 3.
+    for (name, text, compiled, reach) in [("classic", CLASSIC, 18, 14), ("reference", REFERENCE, 12, 12), ("minimal", MINIMAL, 3, 3)] {
+        assert_eq!(build(text, &FM).states().len(), compiled, "{name} compiled");
+        assert_eq!(check(&package(text)).states, reach, "{name} reach");
     }
 }
 
@@ -293,7 +300,7 @@ fn every_fixture_compiles_in_every_state_inside_the_canvas() {
             for measure in [&FM as &dyn Measure, &ShippedMeasure] {
                 let pkg = package(text);
                 let compiled = compile(&pkg, measure, CompileCtx { labels: labels() });
-                assert_eq!(compiled.states().len(), check(&pkg).states, "{name}: the state count is reach's");
+                assert!(compiled.states().len() >= check(&pkg).states, "{name}: compiled holds reach's states and any a fold row opens");
                 for s in compiled.states() {
                     let at = format!("{name} {:?} ({language:?})", s.key);
                     for c in &s.controls {
@@ -429,15 +436,15 @@ fn kind_of(op: &DrawOp) -> &'static str {
 fn classic_compact_cost_is_pinned() {
     // Pinned so a later change to what a state costs is VISIBLE in review, not so the numbers are right
     // for a television: the television's numbers are `lint_cost`'s ceilings. English and FixtureMeasure, because
-    // the two tab pills' plates are part of the blended area and their width is the label's.
+    // the Chapters tab pill's plate is part of the blended area and its width is the label's.
     let _en = language_on_this_thread_for_test(Preference::En);
     let compiled = build(CLASSIC, &FM);
     let state = compiled.lookup(0, Slot::Discs, true, true, false).unwrap();
     let c = &state.cost;
     assert_eq!(
         (c.draw_ops, c.glyph_runs, c.texture_bytes, c.blended_px),
-        (11, 6, 81_920, 953_088),
-        "classic's compact cost: the scrim, the two title lines, five discs, the bar and two tabs"
+        (10, 5, 81_920, 946_688),
+        "classic's compact cost: the scrim, the two title lines, five discs, the bar and the Chapters tab"
     );
     let top: Vec<(&str, u64)> = state.top_contributors().iter().map(|t| (kind_of(&state.ops[t.op]), t.blended_px)).collect();
     assert_eq!(top, [("scrim", 902_400), ("playbar", 13_824), ("control", 9_984)], "the three largest contributors");
@@ -632,8 +639,8 @@ fn the_replaced_segments_leave_the_frame_but_not_the_layout() {
     let discs = compiled.lookup(0, Slot::Discs, true, true, false).unwrap();
     let up_next = compiled.lookup(0, Slot::UpNext, true, true, false).unwrap();
     let ids = |s: &CompiledState| s.controls.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(discs), ["prev", "next", "subs", "audio", "more", "tab_info", "tab_chapters"]);
-    assert_eq!(ids(up_next), ["tab_info", "tab_chapters"], "the discs are replaced, the tabs stay");
+    assert_eq!(ids(discs), ["prev", "next", "subs", "audio", "more", "tab_chapters"]);
+    assert_eq!(ids(up_next), ["tab_chapters"], "the discs are replaced, the Chapters tab stays");
     assert_eq!(discs.standin, up_next.standin, "the offer lands in the same place in every slot's state");
     assert_eq!(discs.bands, up_next.bands, "the transport does not jump when the offer appears");
 }
@@ -641,14 +648,12 @@ fn the_replaced_segments_leave_the_frame_but_not_the_layout() {
 #[test]
 fn a_pill_is_as_wide_as_its_label() {
     let mut wide = labels();
-    wide.tab_info = "An extraordinarily long tab label".to_owned();
+    wide.tab_chapters = "An extraordinarily long tab label".to_owned();
     let narrow = build(CLASSIC, &FM);
     let widened = compile(&package(CLASSIC), &FM, CompileCtx { labels: wide });
-    let rect = |c: &Compiled| c.lookup(0, Slot::Discs, true, true, false).unwrap().control("tab_info").unwrap().rect;
+    let rect = |c: &Compiled| c.lookup(0, Slot::Discs, true, true, false).unwrap().control("tab_chapters").unwrap().rect;
     assert!(rect(&widened).w > rect(&narrow).w, "a different language is a different compile");
-    // and the chapters tab, packed after it, moved right by exactly the difference
-    let next = |c: &Compiled| c.lookup(0, Slot::Discs, true, true, false).unwrap().control("tab_chapters").unwrap().rect.x;
-    assert_eq!(next(&widened) - next(&narrow), rect(&widened).w - rect(&narrow).w);
+    assert_eq!(rect(&widened).x, rect(&narrow).x, "the pill grows from the row's start");
 }
 
 #[test]
@@ -809,7 +814,7 @@ fn a_gap_keyed_on_paused_moves_the_geometry_only_while_paused() {
 fn classic_names_no_paused_geometry_so_paused_is_no_axis_of_it() {
     for (name, text) in [("classic", CLASSIC), ("reference", REFERENCE), ("palette", PALETTE), ("hero-center", HERO)] {
         let compiled = build(text, &FM);
-        assert_eq!(compiled.states().len(), check(&package(text)).states, "{name}: the state count is reach's");
+        assert!(compiled.states().len() >= check(&package(text)).states, "{name}: no paused axis is added");
         assert!(compiled.states().iter().all(|s| !s.key.paused), "{name}");
     }
     assert_eq!(build(CLASSIC, &FM).states().len(), 18);
@@ -1331,7 +1336,11 @@ fn classics_tabs_gap_is_the_distance_left_after_the_clocks_line() {
 fn a_compile_carries_the_folds_check_reports() {
     use super::reach::Fold;
     let fold = |command, section| Fold { command, section };
-    assert_eq!(build(CLASSIC, &FM).folds(), [], "classic places everything: nothing folds");
+    assert_eq!(
+        build(CLASSIC, &FM).folds(),
+        [fold("toggle_section", Some("info"))],
+        "classic places no Info opener, so Info folds into More; its buttons are reachable inside that page and do not fold beside it"
+    );
     assert_eq!(
         build(REFERENCE, &FM).folds(),
         [fold("from_beginning", None), fold("go_to_detail", None)],

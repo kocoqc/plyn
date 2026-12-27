@@ -663,8 +663,8 @@ fn walk<H: Host>(
             }
         }
         if let Some(kicker) = kicker_rect.take() { draw_title(f, row, q, Some(kicker), None); }
-        // right after the bar's band, so the still floats over the title block and the row above it
-        // and under the tabs below, as classic orders them
+        // right after the bar's band, so the still floats over the title block and the row above it,
+        // as classic orders them
         if let Some((live, track)) = bar.take() {
             draw_scrub_preview(p, f.ps, f.model, row, live, track);
         }
@@ -1124,7 +1124,9 @@ mod tests {
     /// census (the primitives, text runs, glyphs and fills with effective alpha, in order, as `{:?}`). Written
     /// from `classic::draw_hud` at 93fc5091d (the layout PR5c's golden matched at 70a7aa66a), before that
     /// draw was deleted; the renderer must reproduce each hash. The `nl` lines were written from the same
-    /// hand-written draw at edd3d0da6 with the Dutch catalog applied, after the language arrived.
+    /// hand-written draw at edd3d0da6 with the Dutch catalog applied, after the language arrived. The hashes
+    /// were re-recorded when classic's Info pill folded into More (the frame lost that pill and the Chapters
+    /// pill took its place at the row's start); nothing else in the frame moved.
     /// `FixtureMeasure` only, so the values do not depend on a font.
     const FROZEN_CENSUS: &str = include_str!("census-classic.golden.tsv");
 
@@ -1160,9 +1162,10 @@ mod tests {
         u64::from_str_radix(line.split('\t').nth(3).expect("a hash"), 16).expect("a hex hash")
     }
 
-    /// **Classic through the renderer is the frozen census of the hand-written draw**: every primitive,
+    /// **Classic through the renderer is the frozen census**: every primitive,
     /// glyph, text run and fill the renderer hands the painter hashes to the line `census-classic.golden.tsv`
-    /// froze from the hand-written `classic::draw_hud` (93fc5091d), for every slot, focus, pause and panel
+    /// froze (from the hand-written `classic::draw_hud` at 93fc5091d, re-recorded for the Info pill's fold
+    /// into More), for every slot, focus, pause and panel
     /// state, in the eleven historical languages. Newer languages have a live-render test below; the state the host cannot reach is the title text and Up Next's
     /// card (they need a playing item): the simulator's frame dump covers them.
     #[test]
@@ -1554,7 +1557,7 @@ mod tests {
 
         /// **The card's appear is the card's**: at every point of the spring the section path draws what the
         /// hand-written card drew at that appear (its fills with their cascaded alpha, its words, where they stand,
-        /// risen by `Popover::RISE * (1 - appear)`), and ONLY the card: the tab row under it is the same at every
+        /// risen by `Popover::RISE * (1 - appear)`), and ONLY the card: the tab row above it is the same at every
         /// appear, as main painted it outside the panel's `.alpha(appear)`.
         #[test]
         fn the_card_at_every_appear_is_what_the_hand_written_card_drew_and_the_tabs_do_not_move() {
@@ -1641,20 +1644,23 @@ mod tests {
             c.1.iter().find(|r| r.text == text).unwrap_or_else(|| panic!("no run `{text}` in {:?}", c.1))
         }
 
-        /// The ground, the buttons, the glyphs and every run's x, width and size are the card's. The renderer
-        /// draws the section tabs too (the compiled state is the panel AND the tab row under it, the hand-written
-        /// card was only the panel), so it has one run more: the Info tab's label.
+        /// The ground, the buttons, the glyphs and every run's x, width and size are the card's. The compiled
+        /// state is the panel and the tab row above it; for an item without chapters classic draws no pill
+        /// there (Info folded into More), so the runs are the card's own.
         #[test]
         fn the_ground_the_buttons_the_glyphs_and_the_columns_are_the_cards() {
             let (new, old) = both("playing");
-            let (card, _) = card_geometry();
+            let (hand, _) = card_geometry();
+            // classic's tabs band stands above the card now: in this chapterless scene no pill is
+            // drawn in it, so the card drops by the 45 gap alone
+            let card = Rect::new(hand.x, hand.y + 45.0, hand.w, hand.h);
             let rect_of = |c: &Census, r: Rect| c.0.iter().filter(|(_, at)| *at == r).count();
             assert!(rect_of(&new, card) > 0 && rect_of(&new, card) == rect_of(&old, card), "the ground is painted as the card paints it");
             assert_eq!(new.2, old.2, "the glyphs: Play on From the Beginning, Info on Go to Show/Movie");
-            assert_eq!(new.1.len(), old.1.len() + 1, "the card's runs and the Info tab's label");
-            // the runs in a common order (the tab's label is not the card's: it stands at the screen's left)
+            assert_eq!(new.1.len(), old.1.len(), "the card's runs, no tab label beside them");
+            // the runs in a common order
             fn ordered(c: &Census) -> Vec<&Run> {
-                let mut runs: Vec<&Run> = c.1.iter().filter(|r| r.text != "Info").collect();
+                let mut runs: Vec<&Run> = c.1.iter().collect();
                 runs.sort_by(|a, b| (a.at.x, &a.text).partial_cmp(&(b.at.x, &b.text)).unwrap());
                 runs
             }
@@ -1768,7 +1774,9 @@ mod tests {
         #[test]
         fn a_group_stays_inside_its_worst_case_rect() {
             let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
-            let state = hud.compiled.lookup(OPEN_INFO, Slot::Discs, true, true, false).expect("an info state");
+            // the scene below is chapterless, so the state read is the chapterless one (no pill in
+            // the tabs band above the card, and the card 64 higher than with chapters)
+            let state = hud.compiled.lookup(OPEN_INFO, Slot::Discs, false, true, false).expect("an info state");
             assert_eq!(state.groups.len(), 1, "classic's info text block is one group");
             let rect = state.groups[0].rect;
             let bare = Detail { genres: vec![], year: 0, dur_ms: 0, rating: String::new(), ..playing() };

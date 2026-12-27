@@ -454,7 +454,7 @@ impl Run {
 }
 
 /// A playing item with two chapters, installed in the test thread's metadata store and removed
-/// again on drop: the tabs row has a second tab only while the item has chapters.
+/// again on drop: the Chapters pill, and Down opening the strip, exist only while the item has chapters.
 struct Chaptered;
 impl Chaptered {
     fn install() -> Chaptered {
@@ -504,7 +504,7 @@ impl Drop for Chaptered {
 struct Case {
     name: &'static str,
     occupant: Occupant,
-    /// whether the playing item has chapters (a second tab)
+    /// whether the playing item has chapters (the Chapters pill and Down's strip)
     chapters: bool,
     pins: &'static [Pin],
 }
@@ -674,7 +674,7 @@ macro_rules! walks {
 walks! {
     plain_discs_travel_from_every_state:
         "plain discs", Occupant::Plain, false, PLAIN;
-    plain_discs_with_chapters_travel_across_two_tabs:
+    plain_discs_with_chapters_down_opens_chapters:
         "plain discs with chapters", Occupant::Plain, true, PLAIN_CHAPTERS;
     episode_discs_travel_across_previous_and_next:
         "episode discs", Occupant::Episode, false, EPISODE;
@@ -747,7 +747,9 @@ fn the_overscan_audits_rects() {
 // pinning all five keys from each, so that no reachable state (in the module docs' sense) is left
 // without its five, plus the named walks (Up,Up; Down,Down; Down,Up; Up,Down,Down; the row's ends
 // and one past, with Left and Right held at them; the tabs' ends; OK twice; a slot that changes
-// under the cursor). Never edited to match a change: see the module docs.
+// under the cursor). Re-recorded for the Down-opens-Chapters / Info-in-More change: Down from a
+// hidden transport or the scrubber now asks for the Chapters strip when the item has chapters, and
+// without chapters there is no tab row to travel to. See the module docs.
 
 const PLAIN: &[Pin] = &[
     p("U", 0, 0, 0, "r", ""),
@@ -756,7 +758,7 @@ const PLAIN: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 2, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -765,18 +767,18 @@ const PLAIN: &[Pin] = &[
     p("UUL", 1, 2, 0, "vr", ""),
     p("UUR", 1, 3, 0, "vr", ""),
     p("UUK", 1, 2, 0, "vr", "Command(OpenTracks(Subtitles))"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 2, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 2, 0, "r", ""),
     p("UUUD", 0, 2, 0, "r", ""),
     p("UUUL", 0, 2, 0, "r", ""),
     p("UUUR", 0, 2, 0, "r", ""),
     p("UUUK", 0, 2, 0, "r", "Transport(None)"),
     p("UUDU", 1, 2, 0, "vr", ""),
-    p("UUDD", 2, 2, 0, "vr", ""),
+    p("UUDD", 0, 2, 0, "vr", ""),
     p("UUDL", 0, 2, 0, "vr", ""),
     p("UUDR", 0, 2, 0, "vr", ""),
     p("UUDK", 0, 2, 0, "vr", "Transport(None)"),
@@ -785,18 +787,18 @@ const PLAIN: &[Pin] = &[
     p("UURL", 1, 2, 0, "vr", ""),
     p("UURR", 1, 4, 0, "vr", ""),
     p("UURK", 1, 3, 0, "vr", "Command(OpenTracks(Audio))"),
-    p("UUDDU", 0, 2, 0, "vr", ""),
-    p("UUDDD", 2, 2, 0, "vr", ""),
-    p("UUDDL", 2, 2, 0, "vr", ""),
-    p("UUDDR", 2, 2, 0, "vr", ""),
-    p("UUDDK", 2, 2, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UUDDU", 1, 2, 0, "vr", ""),
+    p("UUDDD", 0, 2, 0, "vr", ""),
+    p("UUDDL", 0, 2, 0, "vr", ""),
+    p("UUDDR", 0, 2, 0, "vr", ""),
+    p("UUDDK", 0, 2, 0, "vr", "Transport(None)"),
     p("UURUU", 0, 3, 0, "r", ""),
     p("UURUD", 0, 3, 0, "r", ""),
     p("UURUL", 0, 3, 0, "r", ""),
     p("UURUR", 0, 3, 0, "r", ""),
     p("UURUK", 0, 3, 0, "r", "Transport(None)"),
     p("UURDU", 1, 2, 0, "vr", ""),
-    p("UURDD", 2, 3, 0, "vr", ""),
+    p("UURDD", 0, 3, 0, "vr", ""),
     p("UURDL", 0, 3, 0, "vr", ""),
     p("UURDR", 0, 3, 0, "vr", ""),
     p("UURDK", 0, 3, 0, "vr", "Transport(None)"),
@@ -805,10 +807,10 @@ const PLAIN: &[Pin] = &[
     p("UURRL", 1, 3, 0, "vr", ""),
     p("UURRR", 1, 4, 0, "vr", ""),
     p("UURRK", 1, 4, 0, "vr", "Command(OpenMore(Root))"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 2, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 2, 0, "vr", ""),
+    p("DDUD", 0, 2, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -830,12 +832,12 @@ const PLAIN: &[Pin] = &[
 
 const PLAIN_CHAPTERS: &[Pin] = &[
     p("U", 0, 0, 0, "r", ""),
-    p("D", 0, 0, 0, "r", ""),
+    p("D", 0, 0, 0, "r", "Command(ToggleSection(Chapters))"),
     p("L", 0, 0, 0, "r", ""),
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 2, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", "Command(ToggleSection(Chapters))"),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -844,18 +846,18 @@ const PLAIN_CHAPTERS: &[Pin] = &[
     p("UUL", 1, 2, 0, "vr", ""),
     p("UUR", 1, 3, 0, "vr", ""),
     p("UUK", 1, 2, 0, "vr", "Command(OpenTracks(Subtitles))"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 1, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 2, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 2, 0, "r", ""),
-    p("UUUD", 0, 2, 0, "r", ""),
+    p("UUUD", 0, 2, 0, "r", "Command(ToggleSection(Chapters))"),
     p("UUUL", 0, 2, 0, "r", ""),
     p("UUUR", 0, 2, 0, "r", ""),
     p("UUUK", 0, 2, 0, "r", "Transport(None)"),
     p("UUDU", 1, 2, 0, "vr", ""),
-    p("UUDD", 2, 2, 0, "vr", ""),
+    p("UUDD", 0, 2, 0, "vr", "Command(ToggleSection(Chapters))"),
     p("UUDL", 0, 2, 0, "vr", ""),
     p("UUDR", 0, 2, 0, "vr", ""),
     p("UUDK", 0, 2, 0, "vr", "Transport(None)"),
@@ -864,23 +866,23 @@ const PLAIN_CHAPTERS: &[Pin] = &[
     p("UURL", 1, 2, 0, "vr", ""),
     p("UURR", 1, 4, 0, "vr", ""),
     p("UURK", 1, 3, 0, "vr", "Command(OpenTracks(Audio))"),
-    p("UDRU", 0, 0, 1, "vr", ""),
-    p("UDRD", 2, 0, 1, "vr", ""),
-    p("UDRL", 2, 0, 0, "vr", ""),
-    p("UDRR", 2, 0, 1, "vr", ""),
-    p("UDRK", 2, 0, 1, "vr", "Command(ToggleSection(Chapters))"),
-    p("UUDDU", 0, 2, 0, "vr", ""),
-    p("UUDDD", 2, 2, 0, "vr", ""),
-    p("UUDDL", 2, 2, 0, "vr", ""),
-    p("UUDDR", 2, 2, 1, "vr", ""),
-    p("UUDDK", 2, 2, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDRU", 1, 2, 0, "vr", ""),
+    p("UDRD", 0, 0, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UDRL", 0, 0, 0, "vr", ""),
+    p("UDRR", 0, 0, 0, "vr", ""),
+    p("UDRK", 0, 0, 0, "vr", "Transport(None)"),
+    p("UUDDU", 1, 2, 0, "vr", ""),
+    p("UUDDD", 0, 2, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UUDDL", 0, 2, 0, "vr", ""),
+    p("UUDDR", 0, 2, 0, "vr", ""),
+    p("UUDDK", 0, 2, 0, "vr", "Transport(None)"),
     p("UURUU", 0, 3, 0, "r", ""),
-    p("UURUD", 0, 3, 0, "r", ""),
+    p("UURUD", 0, 3, 0, "r", "Command(ToggleSection(Chapters))"),
     p("UURUL", 0, 3, 0, "r", ""),
     p("UURUR", 0, 3, 0, "r", ""),
     p("UURUK", 0, 3, 0, "r", "Transport(None)"),
     p("UURDU", 1, 2, 0, "vr", ""),
-    p("UURDD", 2, 3, 0, "vr", ""),
+    p("UURDD", 0, 3, 0, "vr", "Command(ToggleSection(Chapters))"),
     p("UURDL", 0, 3, 0, "vr", ""),
     p("UURDR", 0, 3, 0, "vr", ""),
     p("UURDK", 0, 3, 0, "vr", "Transport(None)"),
@@ -889,47 +891,47 @@ const PLAIN_CHAPTERS: &[Pin] = &[
     p("UURRL", 1, 3, 0, "vr", ""),
     p("UURRR", 1, 4, 0, "vr", ""),
     p("UURRK", 1, 4, 0, "vr", "Command(OpenMore(Root))"),
-    p("UDRUU", 1, 2, 1, "vr", ""),
-    p("UDRUD", 2, 0, 1, "vr", ""),
-    p("UDRUL", 0, 0, 1, "vr", ""),
-    p("UDRUR", 0, 0, 1, "vr", ""),
-    p("UDRUK", 0, 0, 1, "vr", "Transport(None)"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("UDRUU", 0, 2, 0, "vd", ""),
+    p("UDRUD", 0, 2, 0, "vr", ""),
+    p("UDRUL", 1, 2, 0, "vr", ""),
+    p("UDRUR", 1, 3, 0, "vr", ""),
+    p("UDRUK", 1, 2, 0, "vr", "Command(OpenTracks(Subtitles))"),
+    p("DD", 0, 0, 0, "vr", "Command(ToggleSection(Chapters))"),
     p("DU", 1, 2, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 2, 0, "vr", ""),
+    p("DDUD", 0, 2, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
-    p("DDR", 2, 0, 1, "vr", ""),
-    p("DDRR", 2, 0, 1, "vr", ""),
-    p("DDRRL", 2, 0, 0, "vr", ""),
-    p("DDRRLL", 2, 0, 0, "vr", ""),
-    p("DDRRK", 2, 0, 1, "vr", "Command(ToggleSection(Chapters))"),
-    p("DDL", 2, 0, 0, "vr", ""),
-    p("DDLR", 2, 0, 1, "vr", ""),
-    p("DDRK", 2, 0, 1, "vr", "Command(ToggleSection(Chapters))"),
-    p("DDRKK", 2, 0, 1, "vr", "Command(ToggleSection(Chapters))"),
-    p("UDRUUU", 0, 2, 1, "vd", ""),
-    p("UDRUUD", 0, 2, 1, "vr", ""),
-    p("UDRUUL", 1, 2, 1, "vr", ""),
-    p("UDRUUR", 1, 3, 1, "vr", ""),
-    p("UDRUUK", 1, 2, 1, "vr", "Command(OpenTracks(Subtitles))"),
-    p("UDRUUUU", 0, 2, 1, "r", ""),
-    p("UDRUUUD", 0, 2, 1, "r", ""),
-    p("UDRUUUL", 0, 2, 1, "r", ""),
-    p("UDRUUUR", 0, 2, 1, "r", ""),
-    p("UDRUUUK", 0, 2, 1, "r", "Transport(None)"),
-    p("UDRUURU", 0, 3, 1, "vd", ""),
-    p("UDRUURD", 0, 3, 1, "vr", ""),
-    p("UDRUURL", 1, 2, 1, "vr", ""),
-    p("UDRUURR", 1, 4, 1, "vr", ""),
-    p("UDRUURK", 1, 3, 1, "vr", "Command(OpenTracks(Audio))"),
-    p("UDRUURRU", 0, 4, 1, "vd", ""),
-    p("UDRUURRD", 0, 4, 1, "vr", ""),
-    p("UDRUURRL", 1, 3, 1, "vr", ""),
-    p("UDRUURRR", 1, 4, 1, "vr", ""),
-    p("UDRUURRK", 1, 4, 1, "vr", "Command(OpenMore(Root))"),
+    p("DDR", 0, 0, 0, "vr", ""),
+    p("DDRR", 0, 0, 0, "vr", ""),
+    p("DDRRL", 0, 0, 0, "vr", ""),
+    p("DDRRLL", 0, 0, 0, "vr", ""),
+    p("DDRRK", 0, 0, 0, "vr", "Transport(None)"),
+    p("DDL", 0, 0, 0, "vr", ""),
+    p("DDLR", 0, 0, 0, "vr", ""),
+    p("DDRK", 0, 0, 0, "vr", "Transport(None)"),
+    p("DDRKK", 0, 0, 0, "vr", "Transport(None)"),
+    p("UDRUUU", 0, 2, 0, "r", ""),
+    p("UDRUUD", 0, 2, 0, "r", "Command(ToggleSection(Chapters))"),
+    p("UDRUUL", 0, 2, 0, "r", ""),
+    p("UDRUUR", 0, 2, 0, "r", ""),
+    p("UDRUUK", 0, 2, 0, "r", "Transport(None)"),
+    p("UDRUUUU", 1, 2, 0, "vr", ""),
+    p("UDRUUUD", 0, 2, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UDRUUUL", 0, 2, 0, "vr", ""),
+    p("UDRUUUR", 0, 2, 0, "vr", ""),
+    p("UDRUUUK", 0, 2, 0, "vr", "Transport(None)"),
+    p("UDRUURU", 1, 2, 0, "vr", ""),
+    p("UDRUURD", 0, 2, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UDRUURL", 0, 2, 0, "vr", ""),
+    p("UDRUURR", 0, 2, 0, "vr", ""),
+    p("UDRUURK", 0, 2, 0, "vr", "Transport(None)"),
+    p("UDRUURRU", 1, 2, 0, "vr", ""),
+    p("UDRUURRD", 0, 2, 0, "vr", "Command(ToggleSection(Chapters))"),
+    p("UDRUURRL", 0, 2, 0, "vr", ""),
+    p("UDRUURRR", 0, 2, 0, "vr", ""),
+    p("UDRUURRK", 0, 2, 0, "vr", "Transport(None)"),
 ];
 
 const EPISODE: &[Pin] = &[
@@ -939,7 +941,7 @@ const EPISODE: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 1, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -948,18 +950,18 @@ const EPISODE: &[Pin] = &[
     p("UUL", 1, 0, 0, "vr", ""),
     p("UUR", 1, 2, 0, "vr", ""),
     p("UUK", 1, 1, 0, "vr", "Command(Next)"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 1, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 1, 0, "r", ""),
     p("UUUD", 0, 1, 0, "r", ""),
     p("UUUL", 0, 1, 0, "r", ""),
     p("UUUR", 0, 1, 0, "r", ""),
     p("UUUK", 0, 1, 0, "r", "Transport(None)"),
     p("UUDU", 1, 1, 0, "vr", ""),
-    p("UUDD", 2, 1, 0, "vr", ""),
+    p("UUDD", 0, 1, 0, "vr", ""),
     p("UUDL", 0, 1, 0, "vr", ""),
     p("UUDR", 0, 1, 0, "vr", ""),
     p("UUDK", 0, 1, 0, "vr", "Transport(None)"),
@@ -973,11 +975,11 @@ const EPISODE: &[Pin] = &[
     p("UURL", 1, 1, 0, "vr", ""),
     p("UURR", 1, 3, 0, "vr", ""),
     p("UURK", 1, 2, 0, "vr", "Command(OpenTracks(Subtitles))"),
-    p("UUDDU", 0, 1, 0, "vr", ""),
-    p("UUDDD", 2, 1, 0, "vr", ""),
-    p("UUDDL", 2, 1, 0, "vr", ""),
-    p("UUDDR", 2, 1, 0, "vr", ""),
-    p("UUDDK", 2, 1, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UUDDU", 1, 1, 0, "vr", ""),
+    p("UUDDD", 0, 1, 0, "vr", ""),
+    p("UUDDL", 0, 1, 0, "vr", ""),
+    p("UUDDR", 0, 1, 0, "vr", ""),
+    p("UUDDK", 0, 1, 0, "vr", "Transport(None)"),
     p("UULUU", 0, 0, 0, "r", ""),
     p("UULUD", 0, 0, 0, "r", ""),
     p("UULUL", 0, 0, 0, "r", ""),
@@ -989,7 +991,7 @@ const EPISODE: &[Pin] = &[
     p("UURUR", 0, 2, 0, "r", ""),
     p("UURUK", 0, 2, 0, "r", "Transport(None)"),
     p("UURDU", 1, 1, 0, "vr", ""),
-    p("UURDD", 2, 2, 0, "vr", ""),
+    p("UURDD", 0, 2, 0, "vr", ""),
     p("UURDL", 0, 2, 0, "vr", ""),
     p("UURDR", 0, 2, 0, "vr", ""),
     p("UURDK", 0, 2, 0, "vr", "Transport(None)"),
@@ -998,10 +1000,10 @@ const EPISODE: &[Pin] = &[
     p("UURRL", 1, 2, 0, "vr", ""),
     p("UURRR", 1, 4, 0, "vr", ""),
     p("UURRK", 1, 3, 0, "vr", "Command(OpenTracks(Audio))"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 1, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 1, 0, "vr", ""),
+    p("DDUD", 0, 1, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1031,7 +1033,7 @@ const NEXT_ONLY: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 1, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1040,18 +1042,18 @@ const NEXT_ONLY: &[Pin] = &[
     p("UUL", 1, 1, 0, "vr", ""),
     p("UUR", 1, 2, 0, "vr", ""),
     p("UUK", 1, 1, 0, "vr", "Command(Next)"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 1, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 1, 0, "r", ""),
     p("UUUD", 0, 1, 0, "r", ""),
     p("UUUL", 0, 1, 0, "r", ""),
     p("UUUR", 0, 1, 0, "r", ""),
     p("UUUK", 0, 1, 0, "r", "Transport(None)"),
     p("UUDU", 1, 1, 0, "vr", ""),
-    p("UUDD", 2, 1, 0, "vr", ""),
+    p("UUDD", 0, 1, 0, "vr", ""),
     p("UUDL", 0, 1, 0, "vr", ""),
     p("UUDR", 0, 1, 0, "vr", ""),
     p("UUDK", 0, 1, 0, "vr", "Transport(None)"),
@@ -1060,18 +1062,18 @@ const NEXT_ONLY: &[Pin] = &[
     p("UURL", 1, 1, 0, "vr", ""),
     p("UURR", 1, 3, 0, "vr", ""),
     p("UURK", 1, 2, 0, "vr", "Command(OpenTracks(Subtitles))"),
-    p("UUDDU", 0, 1, 0, "vr", ""),
-    p("UUDDD", 2, 1, 0, "vr", ""),
-    p("UUDDL", 2, 1, 0, "vr", ""),
-    p("UUDDR", 2, 1, 0, "vr", ""),
-    p("UUDDK", 2, 1, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UUDDU", 1, 1, 0, "vr", ""),
+    p("UUDDD", 0, 1, 0, "vr", ""),
+    p("UUDDL", 0, 1, 0, "vr", ""),
+    p("UUDDR", 0, 1, 0, "vr", ""),
+    p("UUDDK", 0, 1, 0, "vr", "Transport(None)"),
     p("UURUU", 0, 2, 0, "r", ""),
     p("UURUD", 0, 2, 0, "r", ""),
     p("UURUL", 0, 2, 0, "r", ""),
     p("UURUR", 0, 2, 0, "r", ""),
     p("UURUK", 0, 2, 0, "r", "Transport(None)"),
     p("UURDU", 1, 1, 0, "vr", ""),
-    p("UURDD", 2, 2, 0, "vr", ""),
+    p("UURDD", 0, 2, 0, "vr", ""),
     p("UURDL", 0, 2, 0, "vr", ""),
     p("UURDR", 0, 2, 0, "vr", ""),
     p("UURDK", 0, 2, 0, "vr", "Transport(None)"),
@@ -1080,10 +1082,10 @@ const NEXT_ONLY: &[Pin] = &[
     p("UURRL", 1, 2, 0, "vr", ""),
     p("UURRR", 1, 4, 0, "vr", ""),
     p("UURRK", 1, 3, 0, "vr", "Command(OpenTracks(Audio))"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 1, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 1, 0, "vr", ""),
+    p("DDUD", 0, 1, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1113,7 +1115,7 @@ const PREVIOUS_ONLY: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 0, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1122,11 +1124,11 @@ const PREVIOUS_ONLY: &[Pin] = &[
     p("UUL", 1, 0, 0, "vr", ""),
     p("UUR", 1, 2, 0, "vr", ""),
     p("UUK", 1, 0, 0, "vr", "Command(Previous)"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 0, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 0, 0, "r", ""),
     p("UUUD", 0, 0, 0, "r", ""),
     p("UUUL", 0, 0, 0, "r", ""),
@@ -1143,7 +1145,7 @@ const PREVIOUS_ONLY: &[Pin] = &[
     p("UURUR", 0, 2, 0, "r", ""),
     p("UURUK", 0, 2, 0, "r", "Transport(None)"),
     p("UURDU", 1, 0, 0, "vr", ""),
-    p("UURDD", 2, 2, 0, "vr", ""),
+    p("UURDD", 0, 2, 0, "vr", ""),
     p("UURDL", 0, 2, 0, "vr", ""),
     p("UURDR", 0, 2, 0, "vr", ""),
     p("UURDK", 0, 2, 0, "vr", "Transport(None)"),
@@ -1152,10 +1154,10 @@ const PREVIOUS_ONLY: &[Pin] = &[
     p("UURRL", 1, 2, 0, "vr", ""),
     p("UURRR", 1, 4, 0, "vr", ""),
     p("UURRK", 1, 3, 0, "vr", "Command(OpenTracks(Audio))"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 0, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 0, 0, "vr", ""),
+    p("DDUD", 0, 0, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1185,7 +1187,7 @@ const SKIP_INTRO: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 0, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1194,20 +1196,20 @@ const SKIP_INTRO: &[Pin] = &[
     p("UUL", 1, 0, 0, "vr", ""),
     p("UUR", 1, 0, 0, "vr", ""),
     p("UUK", 1, 0, 0, "vr", "StandIn"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 0, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 0, 0, "r", ""),
     p("UUUD", 0, 0, 0, "r", ""),
     p("UUUL", 0, 0, 0, "r", ""),
     p("UUUR", 0, 0, 0, "r", ""),
     p("UUUK", 0, 0, 0, "r", "Transport(None)"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 0, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 0, 0, "vr", ""),
+    p("DDUD", 0, 0, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1228,7 +1230,7 @@ const SKIP_CREDITS: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 0, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1237,20 +1239,20 @@ const SKIP_CREDITS: &[Pin] = &[
     p("UUL", 1, 0, 0, "vr", ""),
     p("UUR", 1, 0, 0, "vr", ""),
     p("UUK", 1, 0, 0, "vr", "StandIn"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 0, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 0, 0, "r", ""),
     p("UUUD", 0, 0, 0, "r", ""),
     p("UUUL", 0, 0, 0, "r", ""),
     p("UUUR", 0, 0, 0, "r", ""),
     p("UUUK", 0, 0, 0, "r", "Transport(None)"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 0, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 0, 0, "vr", ""),
+    p("DDUD", 0, 0, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1266,7 +1268,7 @@ const UP_NEXT: &[Pin] = &[
     p("R", 0, 0, 0, "r", ""),
     p("K", 0, 0, 0, "r", "Transport(None)"),
     p("UU", 1, 1, 0, "vr", ""),
-    p("UD", 2, 0, 0, "vr", ""),
+    p("UD", 0, 0, 0, "vr", ""),
     p("UL", 0, 0, 0, "vr", ""),
     p("UR", 0, 0, 0, "vr", ""),
     p("UK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1275,18 +1277,18 @@ const UP_NEXT: &[Pin] = &[
     p("UUL", 1, 0, 0, "vr", ""),
     p("UUR", 1, 1, 0, "vr", ""),
     p("UUK", 1, 1, 0, "vr", "StandIn"),
-    p("UDU", 0, 0, 0, "vr", ""),
-    p("UDD", 2, 0, 0, "vr", ""),
-    p("UDL", 2, 0, 0, "vr", ""),
-    p("UDR", 2, 0, 0, "vr", ""),
-    p("UDK", 2, 0, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UDU", 1, 1, 0, "vr", ""),
+    p("UDD", 0, 0, 0, "vr", ""),
+    p("UDL", 0, 0, 0, "vr", ""),
+    p("UDR", 0, 0, 0, "vr", ""),
+    p("UDK", 0, 0, 0, "vr", "Transport(None)"),
     p("UUUU", 0, 1, 0, "r", ""),
     p("UUUD", 0, 1, 0, "r", ""),
     p("UUUL", 0, 1, 0, "r", ""),
     p("UUUR", 0, 1, 0, "r", ""),
     p("UUUK", 0, 1, 0, "r", "Transport(None)"),
     p("UUDU", 1, 1, 0, "vr", ""),
-    p("UUDD", 2, 1, 0, "vr", ""),
+    p("UUDD", 0, 1, 0, "vr", ""),
     p("UUDL", 0, 1, 0, "vr", ""),
     p("UUDR", 0, 1, 0, "vr", ""),
     p("UUDK", 0, 1, 0, "vr", "Transport(None)"),
@@ -1295,20 +1297,20 @@ const UP_NEXT: &[Pin] = &[
     p("UULL", 1, 0, 0, "vr", ""),
     p("UULR", 1, 1, 0, "vr", ""),
     p("UULK", 1, 0, 0, "vr", "StandIn"),
-    p("UUDDU", 0, 1, 0, "vr", ""),
-    p("UUDDD", 2, 1, 0, "vr", ""),
-    p("UUDDL", 2, 1, 0, "vr", ""),
-    p("UUDDR", 2, 1, 0, "vr", ""),
-    p("UUDDK", 2, 1, 0, "vr", "Command(ToggleSection(Info))"),
+    p("UUDDU", 1, 1, 0, "vr", ""),
+    p("UUDDD", 0, 1, 0, "vr", ""),
+    p("UUDDL", 0, 1, 0, "vr", ""),
+    p("UUDDR", 0, 1, 0, "vr", ""),
+    p("UUDDK", 0, 1, 0, "vr", "Transport(None)"),
     p("UULUU", 0, 0, 0, "r", ""),
     p("UULUD", 0, 0, 0, "r", ""),
     p("UULUL", 0, 0, 0, "r", ""),
     p("UULUR", 0, 0, 0, "r", ""),
     p("UULUK", 0, 0, 0, "r", "Transport(None)"),
-    p("DD", 2, 0, 0, "vr", ""),
+    p("DD", 0, 0, 0, "vr", ""),
     p("DU", 1, 1, 0, "vr", ""),
-    p("DDU", 0, 0, 0, "vr", ""),
-    p("DDUD", 2, 0, 0, "vr", ""),
+    p("DDU", 1, 1, 0, "vr", ""),
+    p("DDUD", 0, 1, 0, "vr", ""),
     p("KK", 0, 0, 0, "vr", "Transport(None)"),
     p("DK", 0, 0, 0, "vr", "Transport(None)"),
     p("DKK", 0, 0, 0, "vr", "Transport(None)"),
@@ -1333,7 +1335,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1346,7 +1347,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1368,7 +1369,7 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 2, (96.0, 949.0, 100.0, 64.0)),
+            (2, 2, (96.0, 949.0, 156.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1381,8 +1382,8 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
-            (21, Some(2), Some((212.0, 949.0, 156.0, 64.0))),
+            (20, Some(2), None),
+            (21, Some(2), Some((96.0, 949.0, 156.0, 64.0))),
             (22, Some(2), None),
             (29, Some(2), None),
             (30, Some(3), Some((898.0, 738.56, 124.0, 60.0))),
@@ -1403,7 +1404,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1416,7 +1416,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1438,7 +1438,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1451,7 +1450,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1473,7 +1472,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1486,7 +1484,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1508,7 +1506,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 1, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1521,7 +1518,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), None),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1543,7 +1540,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 1, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1556,7 +1552,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), None),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1578,7 +1574,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 2, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
         ],
         places: &[
             (0, Some(0), Some((96.0, 810.0, 1728.0, 160.0))),
@@ -1591,7 +1586,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), None),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1613,7 +1608,6 @@ const CENSUSES: &[Census] = &[
         groups: &[
             (0, 1, (96.0, 810.0, 1728.0, 160.0)),
             (1, 5, (1592.0, 792.0, 232.0, 64.0)),
-            (2, 1, (96.0, 949.0, 100.0, 64.0)),
             (3, 1, (898.0, 738.56, 124.0, 60.0)),
         ],
         places: &[
@@ -1627,7 +1621,7 @@ const CENSUSES: &[Census] = &[
             (CONTROL + 4, Some(1), Some((1760.0, 792.0, 64.0, 64.0))),
             (CONTROL + 5, Some(1), None),
             (CONTROL + 9, Some(1), None),
-            (20, Some(2), Some((96.0, 949.0, 100.0, 64.0))),
+            (20, Some(2), None),
             (21, Some(2), None),
             (22, Some(2), None),
             (29, Some(2), None),
@@ -1646,7 +1640,7 @@ const CENSUSES: &[Census] = &[
 const OVERSCAN: &[(&str, Ext)] = &[
     ("player scrubber", (96.0, 882.0, 1728.0, 8.0)),
     ("player control row", (1592.0, 792.0, 232.0, 64.0)),
-    ("player bottom tab row", (96.0, 949.0, 0.0, 64.0)),
+    ("player bottom tab row", (96.0, 949.0, 0.0, 0.0)),
     ("player title / elapsed clock", (96.0, 768.0, 0.0, 0.0)),
 ];
 
@@ -1661,7 +1655,7 @@ const OVERSCAN: &[(&str, Ext)] = &[
 mod sections {
     use super::*;
     use crate::player::input::Sections;
-    use plx_appkit::player_hud::{ELEM_CHAPTER_BASE, ELEM_SECTION_BASE, ELEM_TAB_BASE};
+    use plx_appkit::player_hud::{ELEM_CHAPTER_BASE, ELEM_SCRUB, ELEM_SECTION_BASE, ELEM_TAB_BASE};
     use plx_appkit::player_hud::geometry::{GROUP_ROW, GROUP_SCRUB, GROUP_SECTION, GROUP_STRIP, GROUP_TABS};
 
     impl Run {
@@ -1698,14 +1692,16 @@ mod sections {
             let now = self.now;
             self.frame(now, vec![]);
         }
-        /// Walk the keys with the tabs row reached by `DD` first (the transport is hidden at boot: the first
-        /// press raises it), then press the tab at `tab`.
-        fn open_from_tab(&mut self, tab: usize) {
-            self.walk("DD");
-            for _ in 0..tab {
-                self.step('R');
+        /// Open the section at tab index `tab` the way the viewer now reaches it: Chapters by the Down
+        /// press on the hidden transport, Info by its More fold row, whose command the rig's performer
+        /// answers as `toggle` (the menu itself is `more_menu`'s tests).
+        fn open_section(&mut self, tab: usize) {
+            if tab == 1 {
+                self.step('D');
+            } else {
+                self.step('U');
+                self.toggle(Section::Info);
             }
-            self.step('K');
         }
     }
 
@@ -1713,17 +1709,84 @@ mod sections {
         Run::boot_in(occupant, plx_appkit::player_hud::loaded::classic_for_test(), true)
     }
 
-    // -- classic: Chapters, modal ---------------------------------------------------------------
-
-    /// OK on the Chapters tab asks `toggle_section`; the app's performer answers; the page opens the strip and
-    /// seats focus on the card that holds the position the bar shows (the first, with the playhead at 0).
+    /// **Down on a playing film shows Chapters at once**: the transport is hidden at boot, and the one press
+    /// opens the strip and seats its first card instead of only raising the transport.
     #[test]
-    fn ok_on_the_chapters_tab_opens_the_strip_and_seats_its_first_card() {
+    fn down_from_a_hidden_transport_opens_chapters_at_once() {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.step('D');
+        assert_eq!(run.asked(), vec![PlayerReq::Command(HudCommand::ToggleSection(Section::Chapters))]);
+        assert_eq!(run.open_sections(), vec![Section::Chapters]);
+        assert_eq!((run.group(), run.held()), (GROUP_STRIP.0, Some(ELEM_CHAPTER_BASE)));
+    }
+
+    /// Down from the scrubber opens Chapters too (the tabs below it are where Down used to land); Down from
+    /// the control row still travels to the scrubber first, so transport navigation is unchanged there.
+    #[test]
+    fn down_from_the_scrubber_opens_chapters_and_down_from_the_row_travels() {
+        let _g = plx_base::testlock::serial();
+        assert_idle_playhead();
+        let _chapters = Chaptered::install();
+        let mut run = classic_run(Occupant::Plain);
+        run.step('U');
+        assert_eq!(run.group(), GROUP_SCRUB.0, "Up raises the transport onto the scrubber");
+        run.step('D');
+        assert_eq!(run.open_sections(), vec![Section::Chapters], "Down from the scrubber shows Chapters");
+
+        let mut run = classic_run(Occupant::Plain);
+        run.walk("UU");
+        assert_eq!(run.group(), GROUP_ROW.0, "the control row");
+        run.step('D');
+        assert_eq!((run.group(), run.open_sections()), (GROUP_SCRUB.0, Vec::<Section>::new()), "Down from the row is the scrubber");
+        run.step('D');
+        assert_eq!(run.open_sections(), vec![Section::Chapters]);
+    }
+
+    /// **No chapters, no shortcut**: Down raises the transport and then stays on the scrubber (classic carries
+    /// no tab row for an item without chapters now that Info lives in More), and Up/Down travel between the
+    /// row and the scrubber as before.
+    #[test]
+    fn down_without_chapters_raises_and_travels_as_before() {
+        let _g = plx_base::testlock::serial();
+        assert_idle_playhead();
+        let mut run = classic_run(Occupant::Plain);
+        run.step('D');
+        assert_eq!((run.group(), run.open_sections()), (GROUP_SCRUB.0, Vec::<Section>::new()), "Down only raises it");
+        assert!(run.asked().is_empty(), "nothing is asked of the app");
+        run.step('D');
+        assert_eq!(run.group(), GROUP_SCRUB.0, "Down at the bottom stays on the scrubber");
+        run.step('U');
+        assert_eq!(run.group(), GROUP_ROW.0, "Up is the control row");
+        run.step('D');
+        assert_eq!(run.group(), GROUP_SCRUB.0, "and Down is back to the scrubber");
+        assert!(run.asked().is_empty());
+    }
+
+    /// Classic's tab row carries Chapters alone: no Info pill in either content state, and the Chapters pill
+    /// only for an item that has chapters.
+    #[test]
+    fn classic_carries_no_info_tab() {
+        let _g = plx_base::testlock::serial();
+        assert_idle_playhead();
+        let screen = census_screen(Occupant::Plain, false);
+        assert_eq!(screen.geometry_for(true).tabs.map(|t| t.is_some()), [false, true], "Chapters only");
+        assert_eq!(screen.geometry_for(false).tabs.map(|t| t.is_some()), [false, false], "no tabs without chapters");
+    }
+
+    // -- classic: Chapters, modal ---------------------------------------------------------------
+
+    /// Down asks `toggle_section` for Chapters; the app's performer answers; the page opens the strip and
+    /// seats focus on the card that holds the position the bar shows (the first, with the playhead at 0).
+    #[test]
+    fn down_opens_the_strip_and_seats_its_first_card() {
+        let _g = plx_base::testlock::serial();
+        assert_idle_playhead();
+        let _chapters = Chaptered::install();
+        let mut run = classic_run(Occupant::Plain);
+        run.open_section(1);
         assert_eq!(run.asked(), vec![PlayerReq::Command(HudCommand::ToggleSection(Section::Chapters))]);
         assert_eq!(run.open_sections(), vec![Section::Chapters]);
         assert_eq!(run.group(), GROUP_STRIP.0, "the page's cursor follows the engine into the strip");
@@ -1737,7 +1800,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.step('R');
         assert_eq!(run.held(), Some(ELEM_CHAPTER_BASE + 1));
         run.step('R');
@@ -1772,7 +1835,7 @@ mod sections {
             let mut facts = *run.rig.session.attempt_view().facts();
             facts.duration_ns = Some(7_200_000_000_000);
             super::super::publish_facts(&mut run.rig.session, facts);
-            run.open_from_tab(open);
+            run.open_section(open);
             let held = run.held();
             run.asked();
             run.press_coded(Key::Other, key_wcode);
@@ -1797,7 +1860,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install_n(8);
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         assert_eq!(run.held(), Some(ELEM_CHAPTER_BASE));
         run.press_held(Key::Right, &[30, 60, 90, 105]);
         assert_eq!(run.held(), Some(ELEM_CHAPTER_BASE + 1), "the press steps once; repeats inside the cadence do not");
@@ -1816,7 +1879,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.step('R');
         run.step('K');
         // the second chapter of the fixture starts at 120 s
@@ -1834,7 +1897,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.asked();
         run.step('D');
         assert_eq!(run.open_sections(), Vec::<Section>::new(), "Down at the bottom edge closes a modal page");
@@ -1850,7 +1913,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.step('U');
         assert_eq!(run.open_sections(), vec![Section::Chapters]);
         assert_eq!((run.group(), run.held()), (GROUP_STRIP.0, Some(ELEM_CHAPTER_BASE)));
@@ -1864,7 +1927,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.asked();
         run.step('B');
         assert_eq!(run.open_sections(), Vec::<Section>::new());
@@ -1882,7 +1945,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.toggle(Section::Chapters);
         assert_eq!(run.open_sections(), Vec::<Section>::new());
         assert_eq!(run.held(), Some(ELEM_TAB_BASE + 1));
@@ -1904,7 +1967,7 @@ mod sections {
             };
             let mut run = Run::boot_in(Occupant::SkipIntro, package, true);
             run.screen().model.chapters = true;
-            run.walk("D");
+            run.walk("U");
             run.toggle(Section::Chapters);
             assert_eq!(run.open_sections(), vec![Section::Chapters], "inline={inline}");
             run.asked();
@@ -1921,16 +1984,16 @@ mod sections {
 
     // -- classic: Info, modal --------------------------------------------------------------------
 
-    /// OK on the Info tab opens the page and seats its first button; Down walks the buttons; OK on one performs
-    /// its command and closes the page.
+    /// Info opened from its More fold row (the performer answering that row's `toggle_section`) seats its
+    /// first button; OK on one performs its command and closes the page onto the scrubber, classic having
+    /// no Info pill for the ring to return to.
     #[test]
-    fn ok_on_the_info_tab_opens_the_page_and_a_button_performs_and_closes() {
+    fn info_from_more_opens_the_page_and_a_button_performs_and_closes() {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(0);
-        assert_eq!(run.asked(), vec![PlayerReq::Command(HudCommand::ToggleSection(Section::Info))]);
+        run.open_section(0);
         assert_eq!(run.open_sections(), vec![Section::Info]);
         assert_eq!((run.group(), run.held()), (GROUP_SECTION.0, Some(ELEM_SECTION_BASE)));
         run.step('K');
@@ -1940,7 +2003,7 @@ mod sections {
             "OK on Info's first button performs its own command, got {asked:?}"
         );
         assert_eq!(run.open_sections(), Vec::<Section>::new(), "performing it puts the page away");
-        assert_eq!((run.group(), run.screen().hud.nav.tab), (GROUP_TABS.0, 0));
+        assert_eq!((run.group(), run.held()), (GROUP_SCRUB.0, Some(ELEM_SCRUB)), "no Info pill: the ring rests on the scrubber");
     }
 
     /// A press on a button whose command is not meaningful now (Go to details with no detail page to go to) asks
@@ -1951,7 +2014,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(0);
+        run.open_section(0);
         run.step('D');
         assert_eq!(run.held(), Some(ELEM_SECTION_BASE + 1), "Info's second button");
         run.screen().model.detail = false;
@@ -1961,33 +2024,33 @@ mod sections {
         assert_eq!(run.open_sections(), Vec::<Section>::new(), "the page still goes away");
     }
 
-    /// Down off Info's last button is the modal bottom edge: the page goes away and the Info tab has the ring.
+    /// Down off Info's last button is the modal bottom edge: the page goes away and the scrubber has the ring.
     #[test]
     fn down_through_the_info_buttons_leaves_by_the_bottom_edge() {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(0);
+        run.open_section(0);
         run.step('D');
         assert_eq!(run.held(), Some(ELEM_SECTION_BASE + 1), "Info's second button");
         assert_eq!(run.open_sections(), vec![Section::Info]);
         run.step('D');
         assert_eq!(run.open_sections(), Vec::<Section>::new());
-        assert_eq!((run.group(), run.held()), (GROUP_TABS.0, Some(ELEM_TAB_BASE)));
+        assert_eq!((run.group(), run.held()), (GROUP_SCRUB.0, Some(ELEM_SCRUB)));
     }
 
-    /// BACK over Info is the same as over Chapters.
+    /// BACK over Info closes it onto the scrubber, there being no Info pill to return to.
     #[test]
-    fn back_closes_the_info_page_and_seats_its_tab() {
+    fn back_closes_the_info_page_and_seats_the_scrubber() {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(0);
+        run.open_section(0);
         run.asked();
         run.step('B');
         assert_eq!(run.open_sections(), Vec::<Section>::new());
-        assert_eq!(run.held(), Some(ELEM_TAB_BASE));
+        assert_eq!(run.held(), Some(ELEM_SCRUB));
         assert!(run.asked().is_empty());
     }
 
@@ -2029,7 +2092,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(1);
+        run.open_section(1);
         assert_eq!((run.open_sections(), run.group()), (vec![Section::Chapters], GROUP_STRIP.0), "the strip is open and has the ring");
         run.seat_tab(1);
         assert_eq!((run.group(), run.screen().hud.nav.tab), (GROUP_TABS.0, 1));
@@ -2047,7 +2110,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(0);
+        run.open_section(0);
         assert_eq!((run.open_sections(), run.held()), (vec![Section::Info], Some(ELEM_SECTION_BASE)));
         run.seat_tab(0);
         run.step('D');
@@ -2063,7 +2126,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(1);
+        run.open_section(1);
         run.asked();
         run.step('U');
         assert_eq!(run.open_sections(), Vec::<Section>::new(), "Up off the page closes a modal page whose tabs are above it");
@@ -2080,7 +2143,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(0);
+        run.open_section(0);
         run.step('D');
         assert_eq!(run.held(), Some(ELEM_SECTION_BASE + 1), "Info's second button");
         run.step('U');
@@ -2100,7 +2163,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(1);
+        run.open_section(1);
         run.asked();
         run.step('D');
         assert_eq!(run.open_sections(), vec![Section::Chapters], "Down off the page closes nothing");
@@ -2110,7 +2173,7 @@ mod sections {
         run.step('B');
         assert_eq!(run.open_sections(), Vec::<Section>::new(), "BACK still closes it");
         let mut run = rising_tabs_run();
-        run.open_from_tab(0);
+        run.open_section(0);
         run.walk("DD");
         assert_eq!(run.open_sections(), vec![Section::Info], "Down off Info's last button closes nothing either");
         assert_eq!((run.group(), run.held()), (GROUP_SECTION.0, Some(ELEM_SECTION_BASE + 1)));
@@ -2124,7 +2187,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = rising_tabs_run();
-        run.open_from_tab(1);
+        run.open_section(1);
         run.seat_tab(1);
         run.asked();
         run.step('U');
@@ -2163,7 +2226,7 @@ mod sections {
             // Chapters: open, travel, close
             let mut run = Run::boot_in(Occupant::Plain, package.clone(), true);
             run.screen().model.chapters = true;
-            run.step('D'); // the transport is hidden at boot, and More opens over a raised one: the first press raises it
+            run.step('U'); // the transport is hidden at boot, and More opens over a raised one: Up raises it (Down would open Chapters itself)
             run.toggle(Section::Chapters);
             assert_eq!(run.open_sections(), vec![Section::Chapters], "{policy}");
             assert_eq!(run.group(), GROUP_STRIP.0, "{policy}: the page's cursor follows the engine into the strip");
@@ -2180,7 +2243,7 @@ mod sections {
             // Info: open, close
             let mut run = Run::boot_in(Occupant::Plain, package, true);
             run.screen().model.chapters = true;
-            run.step('D');
+            run.step('U');
             let before = run.group();
             run.toggle(Section::Info);
             assert_eq!(run.open_sections(), vec![Section::Info], "{policy}");
@@ -2222,7 +2285,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         assert_eq!(run.open_sections(), vec![Section::Chapters]);
         run.screen().busy = Busy::Readout(
             plx_ui::widgets::StatusKind::Failed,
@@ -2342,7 +2405,7 @@ mod sections {
         let _chapters = Chaptered::install();
         for (name, tab) in [("Chapters", 1), ("Info", 0)] {
             let mut run = classic_run(Occupant::Plain);
-            run.open_from_tab(tab);
+            run.open_section(tab);
             assert_eq!(run.open_sections().len(), 1, "classic {name} is open");
             run.close_all_twice();
             assert_eq!(run.open_sections(), Vec::<Section>::new(), "classic {name}: closed by two closes in one frame");
@@ -2704,24 +2767,29 @@ mod sections {
         }
     }
 
-    /// **Pin: a package that draws a PILL for its opener keeps its tab stop.** Classic and the `tabs` fixture click the
-    /// Info pill exactly as before: the stop is the tab group's, the click lands on the tab and asks `toggle_section`.
+    /// **Pin: a package that draws a PILL for its opener keeps its tab stop.** Classic's Chapters pill and the
+    /// `tabs` fixture's Info pill click exactly as before: the stop is the tab group's, the click lands on the
+    /// tab and asks `toggle_section`.
     #[test]
     fn a_pill_that_opens_a_section_keeps_its_tab_stop() {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
+        let _chapters = Chaptered::install();
         let bytes = plx_appkit::hud_format::fixtures::bytes("tabs");
         let tabs = plx_appkit::player_hud::loaded::load(&bytes, "0.0.0-test", plx_os::i18n::english(), &FixtureMeasure)
             .expect("the tabs fixture loads")
             .compiled;
-        for (name, package) in [("classic", plx_appkit::player_hud::loaded::classic_for_test()), ("tabs", tabs)] {
+        for (name, package, tab, section) in [
+            ("classic", plx_appkit::player_hud::loaded::classic_for_test(), 1, Section::Chapters),
+            ("tabs", tabs, 0, Section::Info),
+        ] {
             let mut run = Run::boot_in(Occupant::Plain, package, true);
             run.step('U');
-            let at = run.present_stops_and_centre(ELEM_TAB_BASE);
+            let at = run.present_stops_and_centre(ELEM_TAB_BASE + tab);
             run.click(at);
-            assert_eq!(run.asked(), vec![PlayerReq::Command(HudCommand::ToggleSection(Section::Info))], "{name}: the click asks for Info");
-            assert_eq!(run.open_sections(), vec![Section::Info], "{name}: Info is open");
-            assert_eq!(run.screen().hud.nav.tab, 0, "{name}: the click landed on the Info tab");
+            assert_eq!(run.asked(), vec![PlayerReq::Command(HudCommand::ToggleSection(section))], "{name}: the click asks for {section:?}");
+            assert_eq!(run.open_sections(), vec![section], "{name}: {section:?} is open");
+            assert_eq!(run.screen().hud.nav.tab, tab as i32, "{name}: the click landed on its tab");
         }
     }
 
@@ -2910,7 +2978,7 @@ mod sections {
         let _g = plx_base::testlock::serial();
         assert_idle_playhead();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(0);
+        run.open_section(0);
         run.step('D');
         run.frames(30);
         assert!(run.screen().row.section_scale(1, Default::default()) > 1.0, "the second button is popped while it holds the focus");
@@ -2961,7 +3029,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.frames(80);
         assert_eq!(run.appear(Section::Chapters), 1.0);
         assert!(run.screen().row.strip_shelf().is_some(), "the strip's Shelf is held while it is up");
@@ -2985,7 +3053,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install_n(12);
         let seat = |run: &mut Run| {
-            run.open_from_tab(1);
+            run.open_section(1);
             run.frames(80);
             for _ in 0..7 {
                 run.tap(Key::Right);
@@ -3031,7 +3099,7 @@ mod sections {
         // the strip, on its second card, put away by a direction and by BACK
         for key in [Key::Down, Key::Back] {
             let mut run = classic_run(Occupant::Plain);
-            run.open_from_tab(1);
+            run.open_section(1);
             run.step('R');
             run.frames(80);
             assert_eq!(run.screen().row.held_card(), None, "{key:?}: nothing is held while the strip is up");
@@ -3083,7 +3151,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.frames(80);
         run.tap(Key::Down);
         assert_eq!(run.screen().row.held_card(), Some(0));
@@ -3195,7 +3263,7 @@ mod sections {
         assert_idle_playhead();
         let _chapters = Chaptered::install_n(3);
         let mut run = classic_run(Occupant::Plain);
-        run.open_from_tab(1);
+        run.open_section(1);
         run.frames(80);
         run.asked();
         let third = run.present_stops_and_centre(ELEM_CHAPTER_BASE + 2);
@@ -3217,7 +3285,7 @@ mod sections {
         let _chapters = Chaptered::install();
         let mut run = classic_run(Occupant::Plain);
         run.screen().model.detail = true;
-        run.open_from_tab(0);
+        run.open_section(0);
         run.frames(80);
         run.asked();
         let second = run.present_stops_and_centre(ELEM_SECTION_BASE + 1);

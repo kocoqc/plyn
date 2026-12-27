@@ -21,14 +21,17 @@ use plx_data::stores::{StoreCmd, StoreId, StoreWork};
 use plx_ui::cards::{self as ui_cards, RowStyle};
 use plx_ui::cards::{CardSource, SectionFrame, Shelf};
 use plx_ui::consts::*;
+#[cfg(test)]
 use plx_ui::hstack::Item;
 use plx_ui::frame::Budget;
 use plx_ui::hero_logo::{self, HeroLogo, LogoRung};
+use plx_ui::decision_alert::AlertAnswers;
+use plx_ui::decision_prompt::{DecisionPrompt, PromptStep};
 use plx_ui::hold_hint::{HintInput, HoldHint};
 use plx_ui::icons::Icon;
 use plx_ui::linked_heading::{self, LinkedHeading};
 use plx_ui::landing_hero::{
-    first_sentence, home_rows, home_shade, home_synopsis, shelf_fade, COL_W as HERO_COL_W, HOME_LABEL_H, SHELF_TOP,
+    dominant_scrim_ink, first_sentence, home_rows, home_shade, home_synopsis, shelf_fade, COL_W as HERO_COL_W, HOME_LABEL_H, SHELF_TOP,
 };
 use plx_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent,
@@ -42,10 +45,12 @@ use plx_ui::screen::{
 };
 use plx_ui::theme;
 use plx_ui::widgets::{
-    AmbientWash, Art, Button, CircleButton, ControlPalette, CtlPop, PageDots, PageGround,
+    AmbientWash, Art, Button, CtlPop, PageGround,
     StatusKind, StatusOverlay,
 };
 use plx_ui::{hero_alpha, on_axis, Env, Painter, Rect, Spring, View};
+#[cfg(test)]
+use plx_ui::widgets::{CircleButton, ControlPalette};
 
 use super::clock_readout::ClockWatch;
 
@@ -80,6 +85,15 @@ const FIRST_ITEM_ELEM: u32 = 0x1000;
 /// interned hub group, so they survive reorder and page memory without a registry of their own;
 /// item elements and hub groups stay below this bit.
 const HEADING_BASE: u32 = 0x8000_0000;
+/// A shelf's trailing "Xem thêm" tile is keyed off its shelf's group the same way:
+/// `SEEMORE_BASE | shelf group`, in the row's own group after its last card. Item
+/// elements and hub groups stay below this bit too (the asserts at their minting).
+const SEEMORE_BASE: u32 = 0x4000_0000;
+/// The tile's label. There is no Vietnamese locale to localize it through (the shipped
+/// locales carry no `vi`), and the row it most serves already wears a hardcoded
+/// Vietnamese title (`Phim Việt Nam`, `plx_data::pms::VIETNAM_HUB_ID`'s shelf): the
+/// owner's customization, spelled once here.
+const SEE_MORE_LABEL: &str = "Xem thêm";
 /// The hero's control slots: Play, Info and the Watchlist disc. A SLOT is a control's identity
 /// (`Located::Hero(slot)`, its pop spring); its POSITION in the row is [`HomeScreen::hero_slots`].
 const HERO_NBTN: usize = 3;
@@ -88,6 +102,14 @@ const HERO_NBTN: usize = 3;
 const PLAINTEXT_GROUP: GroupId = GroupId(0xF0);
 const PLAINTEXT_CANCEL_ELEM: u32 = 0x0F00;
 const PLAINTEXT_CONNECT_ELEM: u32 = 0x0F01;
+/// Exit confirmation (owner, 2026-12-16): Back at Home's root / EXIT asks
+/// "Thoát ứng dụng?" with Hủy / Thoát. No Vietnamese locale ships, so the
+/// owner's words are spelled here like `SEE_MORE_LABEL`.
+const EXIT_GROUP: GroupId = GroupId(0xF1);
+const EXIT_CANCEL_ELEM: u32 = 0x0F10;
+const EXIT_AFFIRM_ELEM: u32 = 0x0F11;
+const EXIT_ANSWERS: AlertAnswers =
+    AlertAnswers::new(EXIT_GROUP, EXIT_CANCEL_ELEM, EXIT_AFFIRM_ELEM, "cancel", "exit");
 
 /// Parent/container semantic strip keys. Positions are deliberately not encoded here.
 pub const STRIP_HOME_ELEM: u32 = plx_ui::dispatch::STRIP_BASE;
@@ -97,6 +119,8 @@ pub const STRIP_SEARCH_ELEM: u32 = plx_ui::dispatch::STRIP_BASE + 3;
 pub const STRIP_ACCOUNT_ELEM: u32 = plx_ui::dispatch::STRIP_BASE + 4;
 pub const STRIP_WATCHLIST_ELEM: u32 = plx_ui::dispatch::STRIP_BASE + 5;
 pub const STRIP_LIVETV_ELEM: u32 = plx_ui::widgets::TAB_KEY_LIVETV;
+/// The scan mark after Search: an action, not a destination (`LoopReq::ScanLibraries`).
+pub const STRIP_SCAN_ELEM: u32 = plx_ui::widgets::TAB_KEY_SCAN;
 
 const MAX_ITEMS: usize = plx_data::pms::MAX_SHELF_ITEMS;
 /// **How much of a resting shelf's posters must stand above the bottom margin for the pointer to take
@@ -125,18 +149,109 @@ const SNAP_REST_POS: f32 = 0.002;
 /// The velocity half of [`SNAP_REST_POS`], in snap units per second — the term that sees the
 /// critically damped tail the position test is blind to.
 const SNAP_REST_VEL: f32 = 0.01;
+#[cfg(test)]
 const HERO_PREFETCH: usize = 1;
 const HERO_ART_CULL: f32 = 0.996;
 const HERO_WASH_W: [f32; 4] = [0.55, 0.55, 0.40, 0.40];
 
+#[cfg(test)]
 const HERO_ROW_Y: f32 = theme::hero::HOME_ACTIONS_Y;
+/// Where a focused shelf rests on the grid page: below the sticky focus-preview header
+/// ([`HomeScreen::draw_preview_header`]), whose info block ends at the hero ladder's foot
+/// (~402) — the shelf's heading (base − TITLE_DY) stands clear under it, and a portrait
+/// poster's foot plus caption still fit above the bottom margin with the next heading peeking.
+const PREVIEW_REST_Y: f32 = 533.0;
+/// Top of the header's lone Play button (owner, 2026-12-15): in the empty area
+/// under the synopsis, above the focused row's heading (cap top
+/// `PREVIEW_REST_Y - TITLE_DY` = 499, rising ~17 px when a left-edge poster
+/// pops). The old slide's row stood at 432, whose 60 px pill would cover
+/// that heading; 412 ends at 472, clear of it even popped
+/// (`CTRL_FOCUS_SCALE`), and clear of the copy block's foot (402).
+const PLAY_Y: f32 = 412.0;
+/// Shelves are clipped below this line on the grid page: an incoming row
+/// scrolls in UNDER the sticky header, never over its copy (owner video,
+/// 2026-12-15: Continue Watching posters slid over the title/synopsis).
+const GRID_CLIP_Y: f32 = PLAY_Y + HERO_CTRL_D + 2.0;
+
+/// **A shelf's draw alpha on the way to the grid page** (owner, 2026-12-15): once the dive
+/// lands, the focused shelf stands and the NEXT row peeks below it (heading plus a poster
+/// sliver at the bottom edge, like Plex, so the viewer knows more content stands below) —
+/// the rows above and further below are hidden completely so their posters never cover the
+/// backdrop or the sticky header's description. They fade out with the dive (`sp`), so the
+/// hero page keeps its peeking first shelf, and with no shelf focused nothing is hidden.
+/// The peek is drawn before the 20% dim overlay, so it sits under the dim like every
+/// non-focused poster; only the focused poster repaints bright over it.
+#[cfg(test)]
+fn shelf_row_alpha(row: usize, focused: Option<usize>, sp: f32) -> f32 {
+    shelf_row_alpha_at(row, focused, sp, PREVIEW_REST_Y)
+}
+
+/// [`shelf_row_alpha`] at the row's live `base_y`. On the grid page
+/// (`sp` 1) a row above the focused one (or past the peeking next row) is
+/// GONE at once — no crossfade: the outgoing shelf ghosted faintly behind
+/// the header/backdrop while scrolling down (owner photo, 2026-12-15).
+/// Only the dive itself fades it, so the hero page keeps its peeking shelf.
+fn shelf_row_alpha_at(row: usize, focused: Option<usize>, sp: f32, _base_y: f32) -> f32 {
+    match focused {
+        Some(f) if row != f && row != f + 1 => (1.0 - sp).clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+/// How much of the next row's posters shows at the bottom edge on the grid
+/// page (owner photo of Plex, 2026-12-15): its heading stands whole above
+/// the sliver, clear of the focused row's caption.
+const NEXT_ROW_PEEK_SLIVER: f32 = 28.0;
+/// The most [`shelf_peek_dy`] pulls a row up: enough for the two-line
+/// caption band's pitch, never so much that the peek heading reaches the
+/// focused row's posters.
+const NEXT_ROW_PEEK_PULL_MAX: f32 = 72.0;
+
+/// **The next row's peek pull** (owner, 2026-12-15): at rest one pitch under
+/// the focused row, the next row's heading barely crosses the bottom edge
+/// and its posters not at all, so it is DRAWN pulled up until a
+/// [`NEXT_ROW_PEEK_SLIVER`] of poster shows. Draw-only — layout, scroll
+/// targets and pointer stops keep the natural geometry (the peek takes no
+/// stops while a shelf holds focus). The pull is a function of `base_y`
+/// alone, easing out over the last stretch of travel, so a row scrolling
+/// into the focused rest (or out of it, becoming the peek) never jumps;
+/// the hero page (`sp` 0) is never pulled.
+fn shelf_peek_dy(base_y: f32, sp: f32) -> f32 {
+    let want = ((SCR_H - NEXT_ROW_PEEK_SLIVER) - (base_y + CARD_DY))
+        .clamp(-NEXT_ROW_PEEK_PULL_MAX, 0.0);
+    let travel = ((base_y - PREVIEW_REST_Y) / 240.0).clamp(0.0, 1.0);
+    want * travel * sp.clamp(0.0, 1.0)
+}
+
+/// **The snap the backdrop ART rides** (owner, 2026-12-15): while a shelf card holds
+/// focus the preview backdrop stands wide behind the sticky header on EVERY row, so
+/// the art does not fade/shift away with the dive (`snap` 1 on the grid page used to
+/// cull it, leaving the lower rows on a flat wash). Off the shelves the carousel art
+/// rides the dive as before.
+fn backdrop_art_snap(snap: f32, preview: bool) -> f32 {
+    if preview { 0.0 } else { snap }
+}
+
+/// **The backdrop shade's strength**: full while a preview backdrop stands (the
+/// dominant-colour gradient keeps the header copy readable over the art on any row),
+/// else it fades out with the hero.
+fn backdrop_shade_k(hero_a: f32, art_a: f32, preview: bool) -> f32 {
+    if preview { art_a } else { hero_a * art_a }
+}
+
+/// **The 20% dim below the info header** (owner, 2026-12-15): full strength
+/// whenever a shelf card holds focus — hero page and grid page, every row; the
+/// header above it and the focused poster repainted over it stay bright.
+fn dim_alpha(shelf_focused: bool) -> f32 {
+    if shelf_focused { 0.20 } else { 0.0 }
+}
+
+/// The sticky header's dominant-colour gradient strength over the backdrop art:
+/// a tint for readability, never an opaque cover (0.94 hid the art entirely).
+const PREVIEW_HEADER_INK_A: f32 = 0.50;
 const HERO_CTRL_D: f32 = StatusOverlay::CTRL_H;
 #[cfg(test)]
 const SOURCE_PAD: f32 = theme::space::XS;
-const HERO_PAGER_D: f32 = HERO_CTRL_D * plx_ui::widgets::DISC_ICON_RATIO;
-/// The pager's centre line: the action row's own (y 698), so the dots and the chevron read as one
-/// line with the controls they stand after.
-const HERO_PAGER_CY: f32 = HERO_ROW_Y + HERO_CTRL_D * 0.5;
 
 /// Each row's `motion` bytes are its `Shelf`'s (`Shelf::write`), the L0 row's motion write unchanged
 /// (`base_y` included), so the text, `SCREEN_SHAPES_PIN` and the replay anchors stay what they were;
@@ -165,6 +280,11 @@ struct HubProjection {
     /// lists, classified once per publication. Every other row is unlinked and keeps its plain
     /// heading.
     link: Option<plx_plex::plex::collections::CollectionRef>,
+    /// Where the row's trailing "Xem thêm" tile leads, classified with `link` at projection;
+    /// `None` — no tile — where no real destination exists (Continue Watching, a whole-server
+    /// hub, a descriptor). Derived from the identity, key, link and cards, so a kept
+    /// projection's tile is still its row's.
+    see_more: Option<SeeMoreDest>,
     /// The row's title, which the link above was classified from.
     title: String,
     /// The cards the projection was made from (an `Arc` clone each, none for a descriptor): the row
@@ -172,15 +292,118 @@ struct HubProjection {
     /// same cards (`Arc::ptr_eq`) in the same order. A pointer, not a rating key: a card the
     /// server answered again is a new card even when it reads alike.
     cards: Vec<Arc<PmsMovie>>,
-    /// The Continue Watching deck's artwork keys, one per card of `cards` and built with it (a row
-    /// kept while its cards are the same cards keeps them too): empty for every other row, whose
-    /// cards never opt in to the deck's art walk, so a poster shelf pays for none.
-    deck: Vec<tile_facts::DeckKeys>,
     /// The key table was edited from outside a projection (a restore, an adopted show) since this
     /// row was projected, so its `elems` and the places its keys remember may no longer be the
     /// table's: the row is projected again, whatever the next publication holds. Only
     /// [`HomeScreen::invalidate_projection`] sets it, and a projection is always built unset.
     stale: bool,
+}
+
+/// **Where a shelf's "Xem thêm" tile leads**: the full listing behind the row, by the route
+/// that already exists for it. A collection row's tile and its linked heading open the same
+/// collection page; Live TV's tile is its tab; every library row opens that library's grid
+/// fresh (`HomeReq::SeeMore` — `recent` orders by date added, `country` is the Vietnamese
+/// row's own filter tag).
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum SeeMoreDest {
+    Collection(plx_plex::plex::collections::CollectionRef),
+    LiveTv,
+    Library {
+        sid: plx_plex::plex::ServerId,
+        section: i64,
+        recent: bool,
+        country: Option<String>,
+    },
+}
+
+impl HubProjection {
+    /// Cards in the row as focus walks it: the window's cards plus the tile, when it has one.
+    fn row_len(&self) -> usize {
+        self.elems.len() + usize::from(self.see_more.is_some())
+    }
+    /// The element at column `col` of that walk (the tile stands after the last card).
+    fn elem_at_col(&self, col: usize) -> Option<u32> {
+        match self.elems.get(col) {
+            Some(elem) => Some(*elem),
+            None if col == self.elems.len() && self.see_more.is_some() =>
+                Some(SEEMORE_BASE | self.group.0),
+            None => None,
+        }
+    }
+}
+
+/// **Classify a hub row's "Xem thêm" destination**, or `None` where none is real. In order:
+/// a promoted collection opens its collection; Live TV its tab; the synthetic Vietnamese
+/// row the country-filtered listing its key names (the first contributing library's — the
+/// row merges every movie library, the destination is that library's full filtered list);
+/// a Recently Added row its library, newest first; any other row that names one library
+/// (its identifier/key, else every card sharing one section) that library's grid. Continue
+/// Watching and the whole-server hubs have no fuller page than the row itself — the deck
+/// already pages — so they get no tile rather than a dead end, and neither do descriptors,
+/// ephemeral rows or rows whose cards name no single library.
+fn see_more_dest(
+    hub: &HubRef<'_>,
+    link: Option<&plx_plex::plex::collections::CollectionRef>,
+    placeholders: bool,
+) -> Option<SeeMoreDest> {
+    if placeholders || hub.items.iter().all(|item| item.rk.is_empty()) {
+        return None;
+    }
+    if let Some(link) = link {
+        return Some(SeeMoreDest::Collection(link.clone()));
+    }
+    let Some(HubIdentity::Identifier { sid, id, key }) = hub.identity else {
+        return None;
+    };
+    if id == plx_data::livetv::LIVE_TV_HUB {
+        return Some(SeeMoreDest::LiveTv);
+    }
+    if matches!(id, plx_data::pms::VIETNAM_HUB_ID
+        | plx_data::pms::MOVIES_HUB_ID | plx_data::pms::SHOWS_HUB_ID)
+    {
+        // The synthetic rows' key is the first contributing library's listing:
+        // `/library/sections/{section}/all?type=1&country={tag}&sort=addedAt:desc`
+        // (Vietnamese) or without the country term (Movies / TV Shows).
+        let section = key.strip_prefix("/library/sections/")
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|section| section.parse::<i64>().ok())?;
+        let country = key.split(['?', '&'])
+            .find_map(|term| term.strip_prefix("country="))
+            .filter(|tag| !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_digit()));
+        if id == plx_data::pms::VIETNAM_HUB_ID && country.is_none() {
+            return None;
+        }
+        // The Vietnamese row opens newest-first; Movies / TV Shows open in the library's
+        // own current sort, the order their row already follows.
+        return Some(SeeMoreDest::Library {
+            sid, section,
+            recent: id == plx_data::pms::VIETNAM_HUB_ID,
+            country: country.map(str::to_owned),
+        });
+    }
+    if plx_plex::plex::library_order::is_whole_server_hub(id) {
+        return None;
+    }
+    let recent = (plx_plex::plex::hub_title::is_recently_added_hub(id)
+        && matches!(id, "home.movies.recent" | "home.television.recent"))
+        || plx_plex::plex::hub_title::PER_LIBRARY_PREFIXES.iter()
+            .any(|prefix| id.starts_with(prefix));
+    let section = plx_plex::plex::library_order::hub_library(id, key)
+        .filter(|section| *section != 0)
+        .or_else(|| {
+            // The cards decide, as `ShelfLibrary` lets them: one server, one section, and
+            // library titles (a music/photos row's cards are not movie/show kinds, and its
+            // library has no grid here to open).
+            let first = hub.items.iter().find(|item| !item.rk.is_empty())?;
+            (first.sec != 0
+                && hub.items.iter().filter(|item| !item.rk.is_empty()).all(|item|
+                    item.sid == sid && item.sec == first.sec
+                        && matches!(item.kind, plx_data::pms::KIND_MOVIE
+                            | plx_data::pms::KIND_SHOW | plx_data::pms::KIND_SEASON
+                            | plx_data::pms::KIND_EPISODE | plx_data::pms::KIND_COLLECTION)))
+                .then_some(first.sec)
+        })?;
+    Some(SeeMoreDest::Library { sid, section, recent, country: None })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,12 +412,14 @@ enum Located {
     Item(usize, usize),
     /// A collection shelf's linked heading, by row.
     Heading(usize),
+    /// A shelf's trailing "Xem thêm" tile, by row.
+    SeeMore(usize),
 }
 
 impl Located {
     /// On the shelves (a card or a linked heading) rather than the hero.
     fn on_grid(self) -> bool {
-        matches!(self, Self::Item(..) | Self::Heading(_))
+        matches!(self, Self::Item(..) | Self::Heading(_) | Self::SeeMore(_))
     }
 }
 
@@ -204,6 +429,10 @@ fn heading_group(shelf: GroupId) -> GroupId {
 
 fn heading_elem(shelf: GroupId) -> u32 {
     HEADING_BASE | shelf.0
+}
+
+fn see_more_elem(shelf: GroupId) -> u32 {
+    SEEMORE_BASE | shelf.0
 }
 
 struct Grid {
@@ -299,8 +528,141 @@ impl HeroTint {
 
     /// The key the controls of a page are drawn with: the live page follows the eased key, the page
     /// sliding away the one it left with.
+    #[cfg(test)]
     fn for_page(&self, live: bool) -> Option<[f32; 3]> {
         if live { self.key() } else { self.leaving.or_else(|| self.key()) }
+    }
+}
+
+/// **The backdrop shade's ink, eased.** The left/shelf shade and the preview header's
+/// gradient are tinted with the displayed film's dominant colour
+/// ([`dominant_scrim_ink`]); taken straight from the newly displayed item, that ink
+/// recoloured in one frame while the picture under it was still dissolving from the
+/// previous film — the whole background flickered on a poster change (owner video,
+/// 2026-12-15). The ink now dissolves at the wash's own rate ([`AmbientWash::K`]),
+/// in step with the art reveal and the wash, and lands exactly on the target so
+/// [`Backdrop::ground_key`] can name the settled picture again. The first reading is
+/// taken whole: there is nothing to dissolve from.
+struct ShadeInk {
+    rgb: [Spring; 3],
+    primed: bool,
+}
+
+impl ShadeInk {
+    fn new() -> Self {
+        let ink = theme::scrim(1.0);
+        Self { rgb: [Spring::at(ink[0]), Spring::at(ink[1]), Spring::at(ink[2])], primed: false }
+    }
+
+    /// The eased ink, opaque: the shade's own field carries the alpha.
+    fn ink(&self) -> [f32; 4] {
+        [self.rgb[0].pos, self.rgb[1].pos, self.rgb[2].pos, 1.0]
+    }
+
+    /// Take `target` whole (the first backdrop, where there is no previous ink).
+    fn jump(&mut self, target: [f32; 4]) {
+        for (spring, v) in self.rgb.iter_mut().zip(target) {
+            spring.jump(v);
+        }
+        self.primed = true;
+    }
+
+    /// Dissolve toward `target` (the first one is taken whole).
+    fn step(&mut self, target: [f32; 4], dt: f32) {
+        if !self.primed {
+            self.jump(target);
+            return;
+        }
+        // decorative, like the wash's own dissolve: must not hold the page-freeze snapshot
+        plx_machine::motion::report::decorative(|| {
+            for (spring, v) in self.rgb.iter_mut().zip(target) {
+                spring.step(v, AmbientWash::K, dt);
+                if plx_machine::motion::report::settled(spring.pos, v, spring.vel) {
+                    spring.jump(v);
+                }
+            }
+        });
+    }
+
+    /// No dissolve in flight (also true before the first reading, when the neutral
+    /// ink stands still).
+    fn at_rest(&self) -> bool {
+        self.rgb.iter().all(|s| s.vel == 0.0)
+    }
+}
+
+/// The ink a backdrop showing `item` dissolves toward: its dominant colour, or the
+/// neutral scrim when it carries no UltraBlur envelope.
+fn backdrop_ink_target(item: Option<&PmsMovie>) -> [f32; 4] {
+    item.filter(|m| m.has_blur)
+        .map_or_else(|| theme::scrim(1.0), |m| dominant_scrim_ink(m.blur))
+}
+
+/// **The focus preview's text crossfade.** The preview names the focused card at
+/// once, so changing poster used to swap the title, metadata, badges and synopsis
+/// in one frame over a backdrop that was still dissolving — and because the ladder
+/// re-laid itself per item, the copy shook (owner video, 2026-12-15). The ladder is
+/// fixed now ([`hero_ladder`]) and the copy crossfades by ALPHA ONLY, at the same
+/// whole-pixel places, with no transform: the previous item fades out from whatever
+/// alpha it had reached (so a rapid run of poster changes never pops it back to
+/// full), the new one fades in over it. Paint state, not canon, like
+/// [`HomeScreen::preview_art`].
+struct PreviewFade {
+    current: Option<(plx_plex::plex::ServerId, String)>,
+    previous: Option<(plx_plex::plex::ServerId, String)>,
+    /// The incoming item's alpha, 0..1.
+    fade: Spring,
+    /// The alpha the outgoing item stood at when it was replaced.
+    prev_alpha: f32,
+}
+
+impl PreviewFade {
+    fn new() -> Self {
+        Self { current: None, previous: None, fade: Spring::at(1.0), prev_alpha: 0.0 }
+    }
+
+    /// The preview now names `item` (`None` off the shelves). A change from one
+    /// card to another starts the crossfade; arriving from nothing, or leaving,
+    /// stands whole — the carousel has its own slide.
+    fn note(&mut self, item: Option<&PmsMovie>) {
+        let identity = item.map(|m| (m.sid, m.rk.clone()));
+        if identity == self.current {
+            return;
+        }
+        let standing = self.fade.pos.clamp(0.0, 1.0);
+        self.previous = self.current.take();
+        self.current = identity;
+        if self.previous.is_some() && self.current.is_some() {
+            self.prev_alpha = standing;
+            self.fade.jump(0.0);
+        } else {
+            self.previous = None;
+            self.prev_alpha = 0.0;
+            self.fade.jump(1.0);
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        if self.fade.pos == 1.0 && self.fade.vel == 0.0 {
+            return;
+        }
+        self.fade.step(1.0, K_SCALE, dt);
+        if self.fade.land(1.0, dt) {
+            self.previous = None;
+            self.prev_alpha = 0.0;
+        }
+    }
+
+    /// How `item`'s copy draws: the outgoing identity (if it is still fading) and
+    /// the two alphas. An item the fade does not name — a draw before the first
+    /// reconcile — stands whole.
+    fn alphas(&self, item: &PmsMovie) -> (Option<&(plx_plex::plex::ServerId, String)>, f32, f32) {
+        let named = self.current.as_ref().is_some_and(|(sid, rk)| *sid == item.sid && *rk == item.rk);
+        if !named || self.previous.is_none() || self.fade.pos >= 1.0 {
+            return (None, 0.0, 1.0);
+        }
+        let t = self.fade.pos.clamp(0.0, 1.0);
+        (self.previous.as_ref(), self.prev_alpha * (1.0 - t), t)
     }
 }
 
@@ -310,12 +672,15 @@ impl HeroTint {
 /// by the slide's `dx`), so it need not be at rest. It used to wait for rest (`dx` ~ 0), which put
 /// the new page's reading after the whole slide and left the controls on the previous page's tint
 /// for all of it.
+#[cfg(test)]
 fn may_read_hero_ground(live: bool, row: Rect, page_alpha: f32) -> bool {
     live && page_alpha >= 0.999 && row.x >= 0.0 && row.x + row.w <= SCR_W
 }
 
 struct Backdrop {
     wash: AmbientWash,
+    /// The shade/header ink, eased between films ([`ShadeInk`]).
+    ink: ShadeInk,
     grid_target: [[f32; 4]; 4],
     art: Spring,
     outgoing_art: Spring,
@@ -339,6 +704,9 @@ struct Backdrop {
     /// released. While it is fresh a key is being HELD along the page, and the wash keeps the
     /// colours it has instead of re-keying to every card the focus crosses ([`Self::held`]).
     repeat_ms: Option<u32>,
+    /// A shelf card holds focus: the preview backdrop stands wide behind the
+    /// sticky header even on the grid page ([`backdrop_art_snap`]).
+    preview: bool,
     /// The shelf card the wash last saw focus on, and the tick (ms) it arrived there
     /// ([`Self::dwelled`]). Derived from the draw's own reads; not canon.
     dwell: (Option<(u16, String)>, u32),
@@ -360,6 +728,7 @@ impl Backdrop {
     fn new() -> Self {
         Self {
             wash: AmbientWash::flat(theme::SURFACE_APP),
+            ink: ShadeInk::new(),
             grid_target: [theme::SURFACE_APP; 4],
             art: Spring::at(0.0),
             outgoing_art: Spring::at(0.0),
@@ -370,6 +739,7 @@ impl Backdrop {
             held: None,
             pending_art: String::new(),
             repeat_ms: None,
+            preview: false,
             dwell: (None, 0),
         }
     }
@@ -429,13 +799,16 @@ impl Backdrop {
     /// makes the layers a function of the state the draw reads, whatever event changed it.
     fn bind(
         &mut self,
-        hero: Option<HeroRef<'_>>,
-        outgoing: Option<HeroRef<'_>>,
+        hero: Option<&PmsMovie>,
+        outgoing: Option<&PmsMovie>,
         selected: Option<&(plx_plex::plex::ServerId, String)>,
         snap: f32,
+        preview: bool,
     ) {
-        let resolve = |h: Option<HeroRef<'_>>| {
-            h.map(|h| plx_ui::widgets::resolve_tex_wh_on(h.item.sid.raw(), &h.item.art, 1280, 720, 0))
+        self.preview = preview;
+        let snap = backdrop_art_snap(snap, preview);
+        let resolve = |h: Option<&PmsMovie>| {
+            h.map(|h| plx_ui::widgets::resolve_tex_wh_on(h.sid.raw(), &h.art, 1280, 720, 0))
                 .unwrap_or((0, 0.0, 0.0))
         };
         let changed = match (self.keyed.as_ref(), selected) {
@@ -443,7 +816,7 @@ impl Backdrop {
             (None, None) => false,
             _ => true,
         };
-        let art_of = |h: Option<HeroRef<'_>>| h.map(|h| (h.item.sid.raw(), h.item.art.clone()));
+        let art_of = |h: Option<&PmsMovie>| h.map(|h| (h.sid.raw(), h.art.clone()));
         if changed {
             // A replacement in place (no slide carries an outgoing hero) holds the picture that was
             // showing beneath the new one; a flip, or a first selection, holds nothing.
@@ -464,35 +837,46 @@ impl Backdrop {
             self.outgoing_tex = (0, 0.0, 0.0);
         }
         self.pending_art.clear();
-        if let Some(h) = hero.filter(|h| snap < HERO_ART_CULL && self.tex.0 == 0 && !h.item.art.is_empty()) {
-            self.pending_art.push_str(&h.item.art);
+        if let Some(h) = hero.filter(|h| snap < HERO_ART_CULL && self.tex.0 == 0 && !h.art.is_empty()) {
+            self.pending_art.push_str(&h.art);
         }
 
         if changed {
             plx_gfx::gfx::control_ground_invalidate();
             self.outgoing_art.jump(self.art.pos);
+            // Keep the reveal's velocity: switching again mid-dissolve hands the
+            // outgoing layer the motion it already had instead of stopping it dead
+            // for a frame (the composite under the partial art still changes — a
+            // third layer is what that would take — but nothing freezes).
+            self.outgoing_art.vel = self.art.vel;
             // Over held art the new picture dissolves in, resident or not; over nothing it is up
             // at once when it can be.
             self.art.jump(f32::from(self.tex.0 != 0 && self.held.is_none()));
             if self.keyed.is_none() {
                 self.wash
-                    .jump(wash_corners(hero.map(|h| h.item), self.grid_target, snap));
+                    .jump(wash_corners(hero, self.grid_target, snap));
+                self.ink.jump(backdrop_ink_target(hero));
             }
             self.keyed = selected.cloned();
         }
     }
 
+    /// Returns whether focus has dwelled on `grid_item` ([`Self::dwelled`]): the focus preview's
+    /// backdrop switch rides the same dwell as the wash, so one clock governs both.
     fn update(
         &mut self,
-        hero: Option<HeroRef<'_>>,
-        outgoing: Option<HeroRef<'_>>,
+        hero: Option<&PmsMovie>,
+        outgoing: Option<&PmsMovie>,
         grid_item: Option<&PmsMovie>,
         selected: Option<&(plx_plex::plex::ServerId, String)>,
         snap: f32,
+        preview: bool,
         dt: f32,
         ms: u32,
-    ) {
-        self.bind(hero, outgoing, selected, snap);
+    ) -> bool {
+        self.bind(hero, outgoing, selected, snap, preview);
+        // The shade ink dissolves with the art and the wash, never ahead of them.
+        self.ink.step(backdrop_ink_target(hero), dt);
         // decorative hero-art reveal dissolve (same reason as the wash below)
         plx_machine::motion::report::decorative(|| {
             // A layer that has arrived is LANDED on 1.0 (`Spring::land`), as the wash below lands its
@@ -511,7 +895,8 @@ impl Backdrop {
         // The held art is let go once the picture over it is up — or once it is no longer
         // resident, when there is nothing left to hold.
         if self.held.is_some()
-            && (reveal(self.tex.0, &self.art) > 0.999 || (snap < HERO_ART_CULL && self.outgoing_tex.0 == 0))
+            && (reveal(self.tex.0, &self.art) > 0.999
+                || (backdrop_art_snap(snap, preview) < HERO_ART_CULL && self.outgoing_tex.0 == 0))
         {
             self.held = None;
             self.outgoing_tex = (0, 0.0, 0.0);
@@ -523,11 +908,12 @@ impl Backdrop {
         // decorative colour dissolve under the page — must not hold the page-freeze snapshot
         plx_machine::motion::report::decorative(|| {
             self.wash.step(
-                wash_corners(hero.map(|h| h.item), self.grid_target, snap),
+                wash_corners(hero, self.grid_target, snap),
                 AmbientWash::K,
                 dt,
             )
         });
+        dwelled
     }
 
     /// **Draw the page's backdrop: the ground (wash and photograph) and the shared side and shelf
@@ -551,12 +937,14 @@ impl Backdrop {
         scrim: Option<plx_ui::widgets::WashScrim>,
         rests: bool,
     ) {
-        if !self.pending_art.is_empty() && env.hero_a > 0.01 && env.sp < HERO_ART_CULL {
+        if !self.pending_art.is_empty()
+            && (env.hero_a > 0.01 || self.preview)
+            && backdrop_art_snap(env.sp, self.preview) < HERO_ART_CULL {
             plx_ui::placeholder::note(p, plx_ui::placeholder::Reason::HomeBackdrop, &self.pending_art);
         }
         // Past the cull the page stands on one flat colour, which the renderer already draws as a
         // clear: nothing to cache, and no ask, so the texture goes back (`gfx::region_frame_end`).
-        if env.sp >= HERO_ART_CULL {
+        if backdrop_art_snap(env.sp, self.preview) >= HERO_ART_CULL {
             self.paint(p, env, slide, scrim);
             return;
         }
@@ -610,6 +998,12 @@ impl Backdrop {
         if slide.is_some()
             || !rests
             || !self.wash.at_rest()
+            // The shade's ink easing between films is part of the picture while the
+            // shade is drawn: unnamed (drawn live) until it lands, then its bits
+            // ride in the shade's own paint bits below. With no shade drawn the
+            // header gradient — which is not in this picture — is the ink's only
+            // reader, and the ground keeps its name.
+            || (scrim.is_some() && !self.ink.at_rest())
             || !landed(self.tex, &self.art)
             || !landed(self.outgoing_tex, &self.outgoing_art)
         {
@@ -633,25 +1027,26 @@ impl Backdrop {
         slide: Option<(f32, f32)>,
         scrim: Option<plx_ui::widgets::WashScrim>,
     ) {
+        let sp = backdrop_art_snap(env.sp, self.preview);
         let incoming_a = reveal(self.tex.0, &self.art);
         let outgoing_a = reveal(self.outgoing_tex.0, &self.outgoing_art);
         // Art held beneath a replaced hero (`held`) is the un-sliding outgoing layer: the new art
         // dissolves in over it, so the two cannot ride the ground's single art layer.
         let held = slide.is_none() && self.outgoing_tex.0 != 0;
         let art_a = if held { incoming_a.max(outgoing_a) } else { incoming_a };
-        let wash = !wash_hidden(env.sp, art_a, slide.map(|_| outgoing_a))
+        let wash = !wash_hidden(sp, art_a, slide.map(|_| outgoing_a))
             && !self.wash.is_flat(theme::SURFACE_APP, AmbientWash::FLAT_EPS);
-        let art_in_ground = wash && slide.is_none() && !held && env.sp < HERO_ART_CULL;
+        let art_in_ground = wash && slide.is_none() && !held && sp < HERO_ART_CULL;
         // Once the hero is culled the grid stands on a flat wash alone.
         let ink_in_ground = wash
-            && if env.sp >= HERO_ART_CULL {
+            && if sp >= HERO_ART_CULL {
                 self.wash.draw_flat_ground(p, Rect::FULL);
                 false
             } else {
                 self.wash.draw_ground(
                     p,
                     Rect::FULL,
-                    art_in_ground.then(|| hero_art(self.tex, env.sp, incoming_a)),
+                    art_in_ground.then(|| hero_art(self.tex, sp, incoming_a)),
                     // the fade and the shade ride the ground only when the ground carries the art
                     // too: layers painted over it (a slide's two, the held art under a replacement)
                     // would cover them
@@ -660,15 +1055,15 @@ impl Backdrop {
                 )
             };
 
-        if !art_in_ground && env.sp < HERO_ART_CULL {
+        if !art_in_ground && sp < HERO_ART_CULL {
             if let Some((out_x, in_x)) = slide {
-                backdrop_art(p, self.outgoing_tex, env.sp, out_x, outgoing_a);
-                backdrop_art(p, self.tex, env.sp, in_x, incoming_a);
+                backdrop_art(p, self.outgoing_tex, sp, out_x, outgoing_a);
+                backdrop_art(p, self.tex, sp, in_x, incoming_a);
             } else {
                 if held {
-                    backdrop_art(p, self.outgoing_tex, env.sp, 0.0, outgoing_a);
+                    backdrop_art(p, self.outgoing_tex, sp, 0.0, outgoing_a);
                 }
-                backdrop_art(p, self.tex, env.sp, 0.0, incoming_a);
+                backdrop_art(p, self.tex, sp, 0.0, incoming_a);
             }
         }
         if !ink_in_ground {
@@ -763,7 +1158,7 @@ pub struct HomeScreen {
     /// The cards the Continue Watching row removed, by [`ui_cards::elem_key`], kept while its
     /// landing is pending (a later publication adds to them and cannot change one) and let go
     /// once nothing fades. Not canon.
-    ghost_cards: HashMap<u64, (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>,
+    ghost_cards: HashMap<u64, (u32, Arc<PmsMovie>)>,
     restored_scroll: Vec<(u32, f32)>,
     restore_reveal: bool,
     /// The rows held in the store (`HubsCmd::Hold`): the command goes out only when the rows in
@@ -828,6 +1223,10 @@ pub struct HomeScreen {
     clock: ClockWatch,
     /// The question, asked from the read-out's *Connect*.
     plaintext_alert: PlaintextAlert,
+    /// "Thoát ứng dụng?" — Hủy seated first, Thoát ends the process.
+    exit_prompt: DecisionPrompt,
+    /// Focus to restore when the exit question is cancelled.
+    exit_return: Option<u32>,
     hero_pop: CtlPop<HERO_NBTN>,
     /// The bookmark disc's membership, flip and the title it belongs to: input state fed by the
     /// application, never hashed (Detail's disc is the same).
@@ -837,6 +1236,26 @@ pub struct HomeScreen {
     hold_hint: HoldHint,
     /// The ground the hero's controls are keyed to, eased ([`HeroTint`]): paint state, not canon.
     tint: HeroTint,
+    /// **The focus preview's backdrop identity**: the shelf card whose art the hero area shows
+    /// while focus rests on a shelf (the preview text itself is read straight from focus, so it
+    /// answers at once; the art follows only after the wash dwell, [`Backdrop::dwelled`], so a
+    /// held key crossing cards does not re-key the backdrop on every card). `None` while the
+    /// carousel's own hero is the backdrop. Paint state, not canon: the carousel selection
+    /// (`carousel`) never moves for a preview, so focus returning to the hero restores it whole.
+    preview_art: Option<(plx_plex::plex::ServerId, String)>,
+    /// The header's standing title: the last shelf card focus rested on. The
+    /// header copy, the Play button and (once dwelled) the backdrop name it
+    /// while focus is on Play or the strip, so leaving a poster never swaps
+    /// the header back to an earlier one. Paint/input state, not canon.
+    header_item: Option<(plx_plex::plex::ServerId, String)>,
+    /// Whether that card stands in the Continue Watching row: the Play
+    /// button stands only there (owner, 2026-12-15), never on rows below.
+    header_in_deck: bool,
+    /// The card Down from Play returns to: the one focus left for Play (or
+    /// last rested on). Not canon, like `header_item`.
+    play_return: Option<u32>,
+    /// The preview copy's crossfade between cards ([`PreviewFade`]): paint state, not canon.
+    preview_fade: PreviewFade,
     backdrop: Backdrop,
     grid: Grid,
     /// Wall-clock airing phase stamp of the Home Recent channels row (`0` when absent or without wall time); paint/input reason, not canon.
@@ -880,21 +1299,28 @@ impl HomeScreen {
             hero_auto: HERO_AUTO_S,
             hero_pinned: false,
             covered: false,
-            snap_target: 0.0,
+            snap_target: 1.0,
             free: false,
             reveal_press: None,
             visible_activation: None,
             cta_available: false,
             strip_chosen: false,
-            snap: Spring::at(0.0),
+            snap: Spring::at(1.0),
             status_ms: 0.0,
             plaintext: OfferWatch::default(),
             clock: ClockWatch::default(),
             plaintext_alert: PlaintextAlert::new(PLAINTEXT_GROUP, PLAINTEXT_CANCEL_ELEM, PLAINTEXT_CONNECT_ELEM),
+            exit_prompt: DecisionPrompt::new(EXIT_GROUP, EXIT_CANCEL_ELEM, EXIT_AFFIRM_ELEM, c"Hủy", c"Thoát"),
+            exit_return: None,
             hero_pop: CtlPop::new(),
             disc: HeroDisc::default(),
             hold_hint: HoldHint::new(),
             tint: HeroTint::default(),
+            preview_art: None,
+            header_item: None,
+            header_in_deck: false,
+            play_return: None,
+            preview_fade: PreviewFade::new(),
             backdrop: Backdrop::new(),
             grid: Grid::new(),
             live_clock_stamp: 0,
@@ -1009,7 +1435,7 @@ impl HomeScreen {
         self.next_group = group
             .checked_add(1)
             .expect("Home group-key space exhausted");
-        assert!(group < HEADING_BASE, "Home groups overlap the linked headings");
+        assert!(group < SEEMORE_BASE, "Home groups overlap the linked headings and see-more tiles");
         self.push_group(HomeGroupKey {
             identity: identity.clone(),
             group,
@@ -1081,7 +1507,7 @@ impl HomeScreen {
         self.next_elem = elem
             .checked_add(1)
             .expect("Home element-key space exhausted");
-        assert!(elem < HEADING_BASE, "Home elements overlap the linked headings");
+        assert!(elem < SEEMORE_BASE, "Home elements overlap the linked headings and see-more tiles");
         let identity = match item {
             ItemRef::Item { sid, rk } => HomeItemIdentity::Item { hub: hub.clone(), sid, rk: rk.into() },
             ItemRef::Slot { generation, ordinal } => HomeItemIdentity::Slot { hub: hub.clone(), generation, ordinal },
@@ -1164,7 +1590,6 @@ impl HomeScreen {
                 continue;
             }
             let identity = Self::hub_identity(view, row, hub);
-            let is_deck = identity == HomeHubIdentity::ContinueWatching;
             let old_index = seats.locate(row, same_place, hub.identity.is_some().then_some(&identity),
                 |old| old.identity.clone());
             let group = self.group_for(&identity);
@@ -1198,6 +1623,7 @@ impl HomeScreen {
                         sid, id, key, hub.title, hub.items.first().map_or(0, |item| item.sec)),
                 _ => None,
             };
+            let see_more = see_more_dest(&hub, link.as_ref(), placeholders);
             seats.rebuilt(old_index);
             rows.push(HubProjection {
                 identity,
@@ -1205,13 +1631,9 @@ impl HomeScreen {
                 elems,
                 placeholders,
                 link,
+                see_more,
                 title: hub.title.to_owned(),
                 cards: if placeholders { Vec::new() } else { hub.items.iter().take(MAX_ITEMS).cloned().collect() },
-                deck: if is_deck && !placeholders {
-                    tile_facts::DeckKeys::of_all(hub.items.iter().take(MAX_ITEMS).map(|item| &**item))
-                } else {
-                    Vec::new()
-                },
                 stale: false,
             });
         }
@@ -1233,7 +1655,7 @@ impl HomeScreen {
         if !self.restored_scroll.is_empty() {
             for (row, projection) in rows.iter().enumerate() {
                 if let Some(&(_, scroll)) = self.restored_scroll.iter().find(|(group, _)| *group == projection.group.0) {
-                    self.grid.shelves[row].restore_scroll(scroll, projection.elems.len());
+                    self.grid.shelves[row].restore_scroll(scroll, projection.row_len());
                 }
             }
         }
@@ -1363,7 +1785,7 @@ impl HomeScreen {
     /// another card of the same show on the same server, that tile is where focus goes.
     /// `rebind_shows` covers the other case, where the next episode is new and inherits the element.
     fn next_episode_of(&self, gone: u32) -> Option<u32> {
-        let (_, card, _) = self.ghost_cards.values().find(|(elem, ..)| *elem == gone)?;
+        let (_, card) = self.ghost_cards.values().find(|(elem, ..)| *elem == gone)?;
         let show = show_of(card)?;
         let row = self.rows.iter().find(|r| r.identity == HomeHubIdentity::ContinueWatching)?;
         row.elems.iter().copied().find(|elem| self.cw_cards.get(elem)
@@ -1420,10 +1842,7 @@ impl HomeScreen {
             .unwrap_or_default();
         for (elem, movie) in std::mem::take(&mut self.cw_cards) {
             if !now.contains_key(&elem) {
-                // the deck's art keys are a pure function of the card, so a ghost fades in the
-                // art the live card wore (`HomeCards::facts`)
-                let keys = tile_facts::DeckKeys::of(&movie);
-                self.ghost_cards.insert(ui_cards::elem_key(&elem), (elem, movie, keys));
+                self.ghost_cards.insert(ui_cards::elem_key(&elem), (elem, movie));
             }
         }
         self.cw_cards = now;
@@ -1595,6 +2014,100 @@ impl HomeScreen {
             .or_else(|| Self::first_hero(view))
     }
 
+    /// **The focus preview's item**: the shelf card focus rests on, when it is a library title
+    /// the hero area can describe (a movie, show, season, episode or collection with a rating
+    /// key). A Live TV channel, a placeholder slot and a linked heading preview nothing, and
+    /// neither does the hero itself: the carousel is already showing that title.
+    fn preview_focus<'a>(&self, view: HubsView<'a>, focus: Option<Located>) -> Option<&'a PmsMovie> {
+        // The "Xem thêm" tile previews the row's last card: the header and backdrop the
+        // viewer was reading stay standing instead of folding back to the carousel.
+        let (row, col) = match focus {
+            Some(Located::Item(row, col)) => (row, col),
+            Some(Located::SeeMore(row)) => (row, self.rows.get(row)?.elems.len().checked_sub(1)?),
+            _ => return None,
+        };
+        self.item_at(view, row, col)
+            .filter(|m| !m.rk.is_empty() && (0..=plx_data::pms::KIND_COLLECTION).contains(&m.kind))
+    }
+
+    /// The card named by `id` in the rows the page currently holds, if it is still there.
+    fn item_by_identity<'a>(&self, view: HubsView<'a>, id: &(plx_plex::plex::ServerId, String)) -> Option<&'a PmsMovie> {
+        (0..self.rows.len()).filter_map(|row| self.hub(view, row))
+            .flat_map(|hub| hub.items.iter())
+            .map(|m| &**m)
+            .find(|m| m.sid == id.0 && m.rk == id.1)
+    }
+
+    /// Can the header's Play button play `item` straight away? A movie or
+    /// episode resumes in place; a show/season resolves its next episode
+    /// through the same landing the old hero Play used (`activate_card`).
+    /// A collection, a channel and a placeholder have no Play.
+    fn playable(item: &PmsMovie) -> bool {
+        !item.rk.is_empty() && (0..=plx_data::pms::KIND_EPISODE).contains(&item.kind)
+    }
+
+    /// The title the header stands on when no shelf card holds focus: the
+    /// last card focus rested on, else the dwelled backdrop's, else the
+    /// first row's first title (Home opens on Continue Watching, so the
+    /// header and its Play stand from the first frame).
+    fn standing_item<'a>(&self, view: HubsView<'a>) -> Option<&'a PmsMovie> {
+        self.header_item.as_ref().and_then(|id| self.item_by_identity(view, id))
+            .or_else(|| self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id)))
+            .or_else(|| self.hub(view, 0).and_then(|hub| hub.items.iter()
+                .map(|m| &**m).find(|m| !m.rk.is_empty()
+                    && (0..=plx_data::pms::KIND_COLLECTION).contains(&m.kind))))
+    }
+
+    /// The title the header names for `focus`: the focused card at once,
+    /// else the standing one (Play and the strip keep the header whole).
+    fn header_item_for<'a>(&self, view: HubsView<'a>, focus: Option<Located>) -> Option<&'a PmsMovie> {
+        self.preview_focus(view, focus).or_else(|| self.standing_item(view))
+    }
+
+    /// The title the Play button acts on, if it stands at all.
+    fn play_item<'a>(&self, view: HubsView<'a>) -> Option<&'a PmsMovie> {
+        // Play stands only for Continue Watching: once focus rests on a
+        // card below it, no Play; before any card, the first row stands
+        // only when it IS the deck.
+        let in_deck = if self.header_item.is_some() {
+            self.header_in_deck
+        } else {
+            self.rows.first().is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching)
+        };
+        if !in_deck { return None; }
+        self.standing_item(view).filter(|item| Self::playable(item))
+    }
+
+    /// The row Down from Play returns to.
+    fn play_return_row(&self) -> Option<usize> {
+        match self.play_return.and_then(|elem| self.locate(elem)) {
+            Some(Located::Item(row, _)) => Some(row),
+            _ => (!self.rows.is_empty()).then_some(0),
+        }
+    }
+
+    /// **What the backdrop shows**: the preview card's art once it has dwelled
+    /// ([`Self::preview_art`]). It stands while focus is on a shelf and after focus
+    /// leaves for the strip — there is no carousel to fall back to (owner,
+    /// 2026-12-15: the hero carousel is gone; the header and backdrop follow the
+    /// focused poster, and the first row is Continue Watching). Before the first
+    /// dwell the pool's first title stands in, so Home never opens on a bare wash.
+    /// The identity beside it is the bind's change key; there is no outgoing slide
+    /// layer (the bind's held-art dissolve covers the switch).
+    fn backdrop_display<'a>(&self, view: HubsView<'a>, _focus: Option<Located>)
+        -> (Option<&'a PmsMovie>, Option<(plx_plex::plex::ServerId, String)>, Option<&'a PmsMovie>) {
+        if let Some(item) = self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id)) {
+            return (Some(item), self.preview_art.clone(), None);
+        }
+        // Before the first dwell the header's standing title is the backdrop
+        // too, so art, copy and Play never name different films.
+        match self.standing_item(view) {
+            Some(item) => (Some(item), Some((item.sid, item.rk.clone())), None),
+            None => (self.selected_hero(view).map(|h| h.item), self.carousel.clone(), None),
+        }
+    }
+
+    #[cfg(test)]
     fn outgoing_hero<'a>(&self, view: HubsView<'a>) -> Option<HeroRef<'a>> {
         self.outgoing
             .as_ref()
@@ -1651,6 +2164,12 @@ impl HomeScreen {
     /// person's: `HomeCmd::SelectHero` / `PinHero` (the dev scenarios' direct selection) and
     /// [`Self::reconcile_carousel`] (the title LEFT the pool, which no press can hold).
     fn flip(&mut self, view: HubsView<'_>, dir: i32, press: &PressRead<u32>) -> bool {
+        // The carousel is gone (owner, 2026-12-15): no auto-advance, no edge-key
+        // turn, no dev flip. The pool state remains only as the backdrop's
+        // pre-dwell stand-in and for page memory.
+        let _ = (view, dir, press);
+        return false;
+        #[allow(unreachable_code)]
         let n = view.hero_count();
         if n <= 1 || self.hero_flip_cd > 0.0 || self.hero_press_armed(press) {
             return false;
@@ -1678,6 +2197,58 @@ impl HomeScreen {
         true
     }
 
+    /// **Left/Right on the Play button walks Continue Watching** (owner,
+    /// 2026-12-15): the header, backdrop and Play retitle to the previous /
+    /// next film in the deck, focus staying on Play; Down then seats on
+    /// that film's poster. Ends clamp — no wrap.
+    fn step_deck(&mut self, view: HubsView<'_>, dir: i32) -> bool {
+        let Some(row) = self.rows.iter()
+            .position(|r| r.identity == HomeHubIdentity::ContinueWatching) else {
+            return false;
+        };
+        let Some(hub) = self.hub(view, row) else { return false };
+        if hub.items.is_empty() { return false; }
+        let current = self.header_item.as_ref()
+            .and_then(|id| hub.items.iter().position(|m| m.sid == id.0 && m.rk == id.1))
+            .unwrap_or(0);
+        let next = (current as i32 + dir).clamp(0, hub.items.len() as i32 - 1) as usize;
+        if next == current && self.header_item.is_some() { return false; }
+        let item = &hub.items[next];
+        self.header_item = Some((item.sid, item.rk.clone()));
+        self.header_in_deck = true;
+        self.preview_art = Some((item.sid, item.rk.clone()));
+        self.play_return = self.rows[row].elem_at_col(next);
+        // The poster selection below moves with the film (owner,
+        // 2026-12-15): the shelf is told the held card moved deliberately,
+        // so its pop/scroll follow instead of staying on the old poster.
+        if let Some(shelf) = self.grid.shelves.get_mut(row) {
+            shelf.held_moved(next);
+        }
+        true
+    }
+
+    /// **The poster the picture treats as selected**: the focused card, or
+    /// — while focus stands on Play — the Continue Watching poster Play
+    /// names, so Left/Right on Play moves the selection below with the
+    /// film (owner, 2026-12-15). The engine's focus itself stays on Play;
+    /// Down seats on this poster ([`Self::seat`]).
+    fn selection_grid(&self, focus: Option<FocusKey<u32>>) -> Option<(usize, usize)> {
+        if let Some(at) = self.focused_grid(focus) {
+            return Some(at);
+        }
+        if !matches!(self.focused_loc(focus), Some(Located::Hero(_))) {
+            return None;
+        }
+        match self.play_return.and_then(|elem| self.locate(elem)) {
+            Some(Located::Item(row, col))
+                if self.rows.get(row).is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching) =>
+            {
+                Some((row, col))
+            }
+            _ => None,
+        }
+    }
+
     fn slide_offsets(&self) -> Option<(f32, f32)> {
         self.outgoing.as_ref()?;
         Some((
@@ -1698,6 +2269,11 @@ impl HomeScreen {
                 heading_elem(row.group) == elem && row.link.is_some()
             }).map(Located::Heading);
         }
+        if elem & SEEMORE_BASE != 0 {
+            return self.rows.iter().position(|row| {
+                see_more_elem(row.group) == elem && row.see_more.is_some()
+            }).map(Located::SeeMore);
+        }
         self.elem_at
             .get(&elem)
             .map(|&(row, col)| Located::Item(row as usize, col as usize))
@@ -1712,6 +2288,9 @@ impl HomeScreen {
     fn focused_grid(&self, focus: Option<FocusKey<u32>>) -> Option<(usize, usize)> {
         match self.focused_loc(focus)? {
             Located::Item(row, col) => Some((row, col)),
+            // The tile stands in the shelf at the column after its last card, so the shelf
+            // scroll, band and dim read it as the card it is drawn as.
+            Located::SeeMore(row) => Some((row, self.rows.get(row)?.elems.len())),
             Located::Hero(_) | Located::Heading(_) => None,
         }
     }
@@ -1720,7 +2299,16 @@ impl HomeScreen {
     fn focused_heading(&self, focus: Option<FocusKey<u32>>) -> Option<usize> {
         match self.focused_loc(focus)? {
             Located::Heading(row) => Some(row),
-            Located::Hero(_) | Located::Item(..) => None,
+            Located::Hero(_) | Located::Item(..) | Located::SeeMore(_) => None,
+        }
+    }
+
+    /// The row the picture treats as focused: a card's, a heading's, or
+    /// Play's return row (Play stands over it; every other row still hides).
+    fn focused_row(&self, focus: Option<FocusKey<u32>>) -> Option<usize> {
+        match self.focused_loc(focus)? {
+            Located::Item(row, _) | Located::Heading(row) | Located::SeeMore(row) => Some(row),
+            Located::Hero(_) => self.play_return_row(),
         }
     }
 
@@ -1735,8 +2323,9 @@ impl HomeScreen {
     /// the fold and the first Down drew the deep shelves on its way back up.
     fn rest_row(&self, focus: Option<FocusKey<u32>>) -> Option<usize> {
         match self.focused_loc(focus)? {
-            Located::Item(row, _) | Located::Heading(row) => Some(row),
-            Located::Hero(_) => Some(0),
+            Located::Item(row, _) | Located::Heading(row) | Located::SeeMore(row) => Some(row),
+            // Play stands over the row it returns to: that row keeps its rest.
+            Located::Hero(_) => self.play_return_row(),
         }
     }
 
@@ -1753,25 +2342,18 @@ impl HomeScreen {
         row == 0 && self.rows.first().is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching)
     }
 
-    /// **Does a shelf (or its heading) hold the focus?** The billboard's auto-advance counts only
-    /// while it does not: a row that holds focus holds the hero still. Before the Continue Watching
-    /// row stopped scrolling the page ([`Self::holds_page`]) this was the page's own position, since
-    /// any focus on a row moved the page off the hero and the countdown only ran at the hero; now the
-    /// row stands in view on the hero's page and the position says nothing, so the rule is stated
-    /// by where focus is. Focus on the hero, or on nothing, counts as it always did, and the
-    /// countdown restarts at its full length when focus returns to the hero.
-    fn row_holds_focus(&self, focus: Option<FocusKey<u32>>) -> bool {
-        matches!(self.focused_loc(focus), Some(Located::Item(..) | Located::Heading(_)))
-    }
-
     /// **Is `loc` on the grid's page** (the page the shelves rest on) rather than the hero's? A
     /// shelf is; the hero is not; the Continue Watching row ([`Self::holds_page`]) is on whichever
     /// page the screen is resting at (`snap_target`), so a key's move between it and the hero, or
     /// between it and the shelf under it from the grid, crosses no door and leaves the page where it is.
     fn on_grid_page(&self, loc: Located) -> bool {
         match loc {
-            Located::Hero(_) => false,
-            Located::Item(row, _) | Located::Heading(row) => !self.holds_page(row) || self.snap_target >= 0.5,
+            // Play stands on the grid page with its row; only the status
+            // read-out's action (no rows) is off it. Calling Play off-grid
+            // armed the press remap, and OK on Play landed on the poster
+            // focus had left.
+            Located::Hero(_) => !self.rows.is_empty(),
+            Located::Item(row, _) | Located::Heading(row) | Located::SeeMore(row) => !self.holds_page(row) || self.snap_target >= 0.5,
         }
     }
 
@@ -1811,9 +2393,10 @@ impl HomeScreen {
 
     fn band_row(&self, focus: Option<FocusKey<u32>>, fallback: usize) -> Option<usize> {
         match self.focused_loc(focus) {
-            Some(Located::Item(row, _)) => Some(row),
+            Some(Located::Item(row, _)) | Some(Located::SeeMore(row)) => Some(row),
             Some(Located::Heading(_)) => None,
-            Some(Located::Hero(_)) | None => Some(fallback),
+            Some(Located::Hero(_)) => self.play_return_row().or(Some(fallback)),
+            None => Some(fallback),
         }
     }
 
@@ -1900,7 +2483,11 @@ impl HomeScreen {
     fn update_grid<H: HomeLike>(&mut self, view: HubsView<'_>, cx: &Cx<'_, H>, engine: Option<FocusKey<u32>>,
         fx: &mut Effects<'_, H>, t: Tick) {
         let dt = t.dt();
-        let focused = self.focused_grid(cx.focus.current);
+        // While Play holds focus the deck's named poster is the selection:
+        // its shelf ticks held on that card so the pop/scroll follow
+        // Left/Right on Play.
+        let focused = self.selection_grid(cx.focus.current);
+        let held = focused.filter(|_| self.focused_grid(cx.focus.current).is_none());
         // Until the dive has reached the shelves the engine's card is not the picture's focus: the
         // shelves read none (they let go) and keep what the moves said, so the card grows from
         // rest when they wake rather than being adopted whole.
@@ -1926,11 +2513,17 @@ impl HomeScreen {
                 }
             }
             let mut src = self.cards_with(cx, view, row);
-            src.paging = visible && focused.is_some_and(|(r, col)|
+            // A row with a "Xem thêm" tile does not page: the row is the preview and the
+            // tile its door, standing after the loaded window where focus can reach it
+            // instead of receding through the whole listing.
+            src.paging = visible && self.rows[row].see_more.is_none() && focused.is_some_and(|(r, col)|
                 r == row && col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= self.rows[row].elems.len());
             // The shelf skips a row at exact rest with nothing focused, and parks one that has
             // settled once focus left it.
-            let want = shelf.on(&ScreenEvent::Tick(t), cx, &src, fx);
+            let want = match held.filter(|(r, _)| *r == row) {
+                Some((_, col)) => shelf.on_held(&ScreenEvent::Tick(t), cx, &src, fx, col),
+                None => shelf.on(&ScreenEvent::Tick(t), cx, &src, fx),
+            };
             let offset = self.hub(view, row).map_or(0, |hub| hub.offset);
             let wanted = matches!(want, Some(ui_cards::CardEvent::Want(_)));
             if shelf.page_cancel(cx, &src, offset, visible).is_some() {
@@ -1987,7 +2580,9 @@ impl HomeScreen {
     /// under it has stopped moving. The press clock is passed straight through.
     fn hint_input<H: HomeLike>(&self, cx: &Cx<'_, H>, snap_moving: bool) -> HintInput {
         let tile = cx.focus.current.filter(|key| key.entry == self.entry);
-        let focused = tile.and_then(|key| self.focused_grid(Some(key)).map(|at| (key.elem, at)));
+        let focused = tile
+            .filter(|key| !matches!(self.locate(key.elem), Some(Located::SeeMore(_))))
+            .and_then(|key| self.focused_grid(Some(key)).map(|at| (key.elem, at)));
         let Some((elem, (row, col))) = focused.filter(|_| !self.covered && !self.plaintext_alert.is_open())
         else {
             return HintInput::default();
@@ -2022,7 +2617,9 @@ impl HomeScreen {
         }) {
             self.anchor_carousel(view, index);
         }
-        let cta_available = self.hero_len(view) > 0;
+        // Home opens on the first row (Continue Watching) with its backdrop and
+        // header; the hero group seats only the status read-out's lone action.
+        let cta_available = !self.rows.is_empty() || self.hero_len(view) > 0;
         if cta_available
             && !self.cta_available
             && !self.strip_chosen
@@ -2031,12 +2628,20 @@ impl HomeScreen {
                 .current
                 .is_none_or(|key| key.elem >= plx_ui::dispatch::STRIP_BASE)
         {
-            self.reseat(FocusTarget::ContainerGroup(HERO_GROUP), cx, fx);
+            let target = self.rows.first().map_or(
+                FocusTarget::ContainerGroup(HERO_GROUP),
+                |row| FocusTarget::ContainerGroup(row.group),
+            );
+            self.reseat(target, cx, fx);
         }
         self.cta_available = cta_available;
+        // The grid page IS the page: pinned at the dive's end whenever rows stand,
+        // back at the status read-out's place only while there are none.
         if self.rows.is_empty() {
             self.snap_target = 0.0;
             self.snap.jump(0.0);
+        } else {
+            self.snap_target = 1.0;
         }
         let facts = H::clock_facts(cx);
         let current = facts.and_then(|facts| facts.current_machine());
@@ -2062,6 +2667,7 @@ impl HomeScreen {
             self.plaintext_alert.withdraw();
         }
         self.plaintext_alert.update(dt);
+        self.exit_prompt.update(dt);
         self.status_ms = (self.status_ms + dt * 1000.0)
             % (plx_ui::widgets::Spinner::PERIOD_MS as f32 * 1000.0);
         self.hero_flip_cd = (self.hero_flip_cd - dt).max(0.0);
@@ -2076,53 +2682,9 @@ impl HomeScreen {
             self.tint.arrived();
         }
         self.tint.step(dt);
-        if self.covered {
-            // Compact surfaces keep ticking their host page, unlike Sheet/Alert/Opaque surfaces.
-            // Cover/Uncover is the shared modal lifecycle across BOTH policies, so retain the
-            // countdown here and restart it exactly once when the last surface is dismissed.
-        } else if self.hero_pinned {
-            // Held by `HomeCmd::PinHero`: no countdown, no flip.
-        } else if self.snap.pos < 0.05 && !self.row_holds_focus(cx.focus.current) && view.hero_count() > 1 {
-            // Spelled as an assignment, not `-= dt`: bit-for-bit identical arithmetic to the
-            // pre-D4 accumulator, deliberately UNCHANGED — `hero_auto` is HASHED `LogicalState`
-            // (`SHAPE`'s `hero_auto:f32`) across three committed replay fixtures, and a
-            // `motion::Ramp`'s absolute-`Tick.ms` math computes the same real quantity through a
-            // different float operation sequence that measurably diverges the hash (verified:
-            // `tests/focusfp.sh --replay` on flow 1 disagreed from frame 7 on, once the arithmetic
-            // changed).
-            //
-            // It reports NO `Motion`, deliberately. Nothing draws `hero_auto`: it is a TIMER, not
-            // an animator (the `Timer` class of `docs/retui-invalidation-design.md`, not its
-            // `Ramp`), and the dispatcher delivers `Tick` to the page every loop iteration whether or not the
-            // frame presents (`plx_machine::idle`, "What this module does NOT do"), so the countdown runs
-            // on a closed gate while the page is uncovered and the flip it ends in is what wakes
-            // it — `outgoing` is set, and `moving` below reports the slide. Noting `Motion` on
-            // every countdown tick made a still billboard present at the full frame rate forever:
-            // every modal dismiss and every page pop came back to a Home that never went idle
-            // (~24 ms of GPU a frame on the TV), and the next transition's first frame paid that
-            // queue in its `glClear`.
-            // `a_settled_hero_counting_down_lets_the_gate_close_and_still_flips` holds both halves.
-            //
-            // **A press standing on a hero control restarts the countdown** ([`Self::hero_press_armed`],
-            // read through `cx.press`), every tick of it, the way a focus move restarts it: the press
-            // is a deliberate interaction, and the page it was accepted against must still be the page
-            // it commits on. Nothing is owed afterwards. The next turn comes a full interval after the
-            // press settles, not on the first tick after Play or Info, which is often the person's
-            // return to Home. Only a press that stands on a hero control changes `hero_auto` here; a
-            // cancelled one, a shelf card's and another page's hero are `PressRead`s this page does
-            // not arm on, so the schedule with no press is the decrement below, bit for bit.
-            if self.hero_press_armed(&cx.press) {
-                self.restart_hero_countdown();
-            } else {
-                self.hero_auto = self.hero_auto - dt;
-                if self.hero_auto <= 0.0 {
-                    self.hero_flip_cd = 0.0;
-                    self.flip(view, 1, &cx.press);
-                }
-            }
-        } else {
-            self.restart_hero_countdown();
-        }
+        // No carousel, no auto-advance (owner, 2026-12-15): the countdown
+        // field stays for page memory/canon, held at its full length.
+        self.restart_hero_countdown();
         let snap_to = pinned_snap(self.snap_target, self.rows.len());
         self.snap.step(snap_to, K_SNAP, dt);
         // A dive that has arrived is LANDED on its target (`Spring::land`), as the art and the wash
@@ -2147,11 +2709,8 @@ impl HomeScreen {
         // page-freeze snapshot (`idle::decorative`)
         plx_machine::motion::report::decorative(|| self.hero_pop.step(hero_focus, dt));
         // The bookmark disc: the title it is for (read by the application's feed) and its flip.
-        self.disc.shown = status_read(view)
-            .is_none()
-            .then(|| self.selected_hero(view))
-            .flatten()
-            .and_then(|h| disc_hex(h.item));
+        // No hero action row, so no bookmark disc to feed.
+        self.disc.shown = None;
         self.disc.step(dt);
         let visible_cx: Cx<'_, H> = Cx {
             views: cx.views,
@@ -2171,18 +2730,51 @@ impl HomeScreen {
         let grid_item = self
             .focused_grid(visible_focus)
             .and_then(|(r, c)| self.item_at(view, r, c));
-        let selected = self.selected_hero(view);
-        let outgoing = self.outgoing_hero(view);
-        self.backdrop.update(
-            selected,
+        let focus_loc = self.focused_loc(visible_focus);
+        let preview = self.preview_focus(view, focus_loc);
+        if let (Some(item), Some(Located::Item(row, _))) = (preview, focus_loc) {
+            self.header_item = Some((item.sid, item.rk.clone()));
+            self.header_in_deck = self.rows.get(row)
+                .is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching);
+            self.play_return = visible_focus.map(|key| key.elem);
+        }
+        // Under a cover (the item menu over a card) focus is the surface's, not the shelf's:
+        // the preview stands as it was, so the host picture the glass freezes does not swap
+        // back to the carousel behind the menu.
+        let grid_item = grid_item.or_else(|| self.covered.then(|| {
+            self.preview_art.as_ref().and_then(|id| self.item_by_identity(view, id))
+        }).flatten());
+        let (displayed, displayed_id, outgoing) = self.backdrop_display(view, focus_loc);
+        let preview_backdrop = preview.is_some() || self.preview_art.is_some();
+        let dwelled = self.backdrop.update(
+            displayed,
             outgoing,
             grid_item,
-            self.carousel.as_ref(),
+            displayed_id.as_ref(),
             self.snap.pos,
+            preview_backdrop,
             dt,
             t.ms,
         );
-        self.prefetch(view);
+        // The preview's backdrop follows the dwell; leaving the shelves returns it to the
+        // carousel at once. A switch is a picture change the gate must present even if every
+        // spring has settled.
+        let want_art = if self.covered {
+            self.preview_art.clone()
+        } else {
+            match preview {
+                Some(item) if dwelled => Some((item.sid, item.rk.clone())),
+                // Before the dwell, and after focus leaves for the strip, the
+                // standing backdrop stays: nothing replaces it but the next dwell.
+                _ => self.preview_art.clone(),
+            }
+        };
+        if want_art != self.preview_art {
+            self.preview_art = want_art;
+            fx.invalidate(Provenance::Input);
+        }
+        self.preview_fade.step(dt);
+        self.prefetch(view, preview);
         let hint = self.hint_input(cx, snap_moving);
         if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
             fx.push(Fx::HoldHint(event));
@@ -2218,32 +2810,12 @@ impl HomeScreen {
     /// residency (≈7.4 MB of the 44 MB ceiling) while Home's billboard is up.
     ///
     /// The neighbours' clearLogos stay speculative: a late logo is a small pop, not a blank panel.
-    fn prefetch(&self, view: HubsView<'_>) {
-        use plx_ui::tex::Warm;
-        if !neighbours_armed(self.snap.pos) {
-            return;
-        }
-        let mut order = [0i32; 2 * HERO_PREFETCH];
-        let count = prefetch_order(
-            self.carousel_index(view) as i32,
-            view.hero_count() as i32,
-            &mut order,
-        );
-        let neighbours = || order[..count].iter().filter_map(|&i| view.hero(i as usize));
-        for hero in neighbours() {
-            plx_ui::widgets::resolve_tex_wh_on(hero.item.sid.raw(), &hero.item.art, 1280, 720, 0);
-        }
-        if !(prefetch_armed(self.snap.pos, self.outgoing.is_some())
-            && plx_ui::tex::source_idle())
-        {
-            return;
-        }
-        for hero in neighbours() {
-            if plx_ui::tex::logo_warm(hero.item.sid.raw(), hero_logo_source(hero.item))
-                == Warm::Claimed
-            {
-                return;
-            }
+    fn prefetch(&self, _view: HubsView<'_>, preview: Option<&PmsMovie>) {
+        // No carousel neighbours to hold. The preview's clearLogo is warmed while
+        // the source is idle: its title is the one on screen, and a late logo pops
+        // over the typed fallback.
+        if let Some(item) = preview.filter(|_| plx_ui::tex::source_idle()) {
+            let _ = plx_ui::tex::logo_warm(item.sid.raw(), hero_logo_source(item));
         }
     }
 
@@ -2264,7 +2836,7 @@ impl HomeScreen {
         // Enter is queued behind this frame's Tick. Consume the CTA availability observed by
         // this seating request now, so that Tick cannot queue an implicit initial Hero seat
         // over the accepted target while the engine still holds its previous focus.
-        self.cta_available = self.hero_len(H::hubs(cx)) > 0;
+        self.cta_available = !self.rows.is_empty() || self.hero_len(H::hubs(cx)) > 0;
         fx.push(Fx::Deliver(
             MachineId::Instance(self.instance),
             Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus })),
@@ -2280,6 +2852,10 @@ impl HomeScreen {
     /// hero) instead, which is true for the whole of the Continue Watching row's stay on the hero's
     /// page, so it never opened the menu there.
     fn item_menu_card(&self, focus: Option<FocusKey<u32>>) -> Option<(usize, usize)> {
+        // The "Xem thêm" tile is no item: no menu opens on it.
+        if matches!(self.focused_loc(focus), Some(Located::SeeMore(_))) {
+            return None;
+        }
         self.focused_grid(focus)
             .filter(|&(row, _)| self.snap.pos >= 0.5 || self.holds_page(row))
     }
@@ -2324,8 +2900,14 @@ impl HomeScreen {
                 self.reseat(FocusTarget::Elem(key), cx, fx);
             }
             HomeCmd::Hero => {
+                // The Home pill seats the first row now (Continue Watching), the
+                // place the strip's DOWN link goes; no hero row exists to seat.
                 self.strip_chosen = false;
-                self.reseat(FocusTarget::ContainerGroup(HERO_GROUP), cx, fx);
+                let target = self.rows.first().map_or(
+                    FocusTarget::ContainerGroup(HERO_GROUP),
+                    |row| FocusTarget::ContainerGroup(row.group),
+                );
+                self.reseat(target, cx, fx);
             }
             HomeCmd::FocusStrip(tab) => {
                 let elem = match tab {
@@ -2353,6 +2935,10 @@ impl HomeScreen {
                 fx.invalidate(Provenance::Input);
             }
             HomeCmd::SelectHero(index) | HomeCmd::PinHero(index) => {
+                // No carousel to select or pin.
+                let _ = index;
+                return Handled::No;
+                #[allow(unreachable_code)]
                 let view = H::hubs(cx);
                 if view.hero_count() == 0 {
                     return Handled::No;
@@ -2379,6 +2965,10 @@ impl HomeScreen {
     }
 
     fn activate<H: HomeLike>(&mut self, elem: u32, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
+        if elem == STRIP_SCAN_ELEM {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::ScanLibraries)));
+            return;
+        }
         if let Some(req) = Self::request_for_strip(elem) {
             fx.push(Fx::App(AppFx::Home(req)));
             return;
@@ -2409,9 +2999,19 @@ impl HomeScreen {
         let Some(located) = self.locate(elem) else {
             return;
         };
+        // The header's lone Play is the only hero control left; a scripted
+        // press on the old Info/disc seats does nothing.
+        if matches!(located, Located::Hero(1..)) && status_read(view).is_none() {
+            return;
+        }
         let (item, req) = match located {
             Located::Hero(0) => {
-                let Some(item) = self.selected_hero(view).map(|h| h.item) else {
+                // The header Play button: the title the header names (the
+                // focused card, or the standing one while Play/strip holds
+                // focus), resumed at once into clean playback.
+                // Play stands only in Continue Watching: a press where it
+                // does not stand plays nothing.
+                let Some(item) = self.play_item(view) else {
                     return;
                 };
                 let resume_ns = plx_data::metadata::resume_ns(item.resume_ms, item.dur_ns / 1_000_000);
@@ -2421,6 +3021,7 @@ impl HomeScreen {
                         sid: item.sid,
                         rk: item.rk.clone(),
                         resume_ns,
+                        clean: true,
                     },
                 )
             }
@@ -2460,6 +3061,26 @@ impl HomeScreen {
                 }
                 return;
             }
+            Located::SeeMore(row) => {
+                // OK on the tile opens the full listing behind the row, by its route.
+                match self.rows.get(row).and_then(|r| r.see_more.clone()) {
+                    Some(SeeMoreDest::Collection(link)) => {
+                        fx.push(Fx::App(AppFx::Content(ContentReq::Push(
+                            ContentArg::Collection(link),
+                        ))));
+                    }
+                    Some(SeeMoreDest::LiveTv) => {
+                        fx.push(Fx::App(AppFx::Home(HomeReq::Tab(HomeTab::LiveTv))));
+                    }
+                    Some(SeeMoreDest::Library { sid, section, recent, country }) => {
+                        fx.push(Fx::App(AppFx::Home(HomeReq::SeeMore {
+                            sid, section, recent, country,
+                        })));
+                    }
+                    None => {}
+                }
+                return;
+            }
             Located::Item(row, col) => {
                 let Some(item) = self.item_at(view, row, col) else {
                     return;
@@ -2491,6 +3112,7 @@ impl HomeScreen {
                             sid: item.sid,
                             rk: item.rk.clone(),
                             resume_ns,
+                            clean: false,
                         },
                     )
                 } else {
@@ -2519,12 +3141,14 @@ impl HomeScreen {
         let slide = self.slide_offsets();
         // Re-bind the art to the heroes `slide` is about: an event delivered after this frame's
         // `Tick` (a manual flip) has changed them since `update` ran (`Backdrop::bind`).
-        self.backdrop.bind(
-            self.selected_hero(view),
-            self.outgoing_hero(view),
-            self.carousel.as_ref(),
-            self.snap.pos,
-        );
+        let (displayed, displayed_id, outgoing) = self.backdrop_display(view, focus);
+        let preview_backdrop = self.preview_focus(view, focus).is_some()
+            || self.preview_art.is_some();
+        self.backdrop.bind(displayed, outgoing, displayed_id.as_ref(), self.snap.pos, preview_backdrop);
+        // The preview copy crossfades from the card it last named; reconcile here,
+        // where the draw reads focus, so an event behind the tick cannot pop it.
+        let preview_item = self.header_item_for(view, focus);
+        self.preview_fade.note(preview_item);
         let shade = self.backdrop_shade(&env);
         plx_ui::profile::phase("hm.backdrop", || {
             self.backdrop.draw(p, &env, slide, shade, self.dive_rests())
@@ -2546,16 +3170,22 @@ impl HomeScreen {
             let heading = self.focused_heading(visible_focus);
             self.draw_grid(f, view, &env, p, heading)
         });
+        plx_ui::profile::phase("hm.badges", || self.draw_poster_badges(f, view, &env, p, false));
+        plx_ui::profile::phase("hm.dim", || self.draw_dim_overlay(f, view, &env, p));
+        plx_ui::profile::phase("hm.preview", || {
+            self.draw_preview_header(view, &env, p, focus, f.measure, f.press)
+        });
         plx_ui::profile::phase("hm.status", || self.draw_status(view, &env, p, focus));
         plx_ui::testpat::underlay(p);
         plx_ui::testpat::draw(p);
         // A standing note, never a target: drawn over the page, records no stop and no hit rect.
         self.hold_hint.draw(p, f.measure);
-        if !self.plaintext_alert.visible() {
+        if !self.plaintext_alert.visible() && !self.exit_prompt.visible() {
             // the question owns the pointer while it is up; nothing under it is a target
             self.record_stops(f, view);
         }
         self.plaintext_alert.draw(f, self.entry);
+        self.exit_prompt.draw(f, self.entry);
     }
 
     /// **The shelf fade of THIS frame** (owner's board CW-13 v2): the hero photograph darkened across
@@ -2563,9 +3193,16 @@ impl HomeScreen {
     /// ([`plx_ui::landing_hero::shelf_fade`]), so the captions, which stand on the backdrop with no
     /// plate, read over any photograph. It starts at the first shelf's live tile top (the page rides
     /// the dive, and so does the fade) and is the hero's own: `hero_a` fades it out with the hero.
-    fn shelf_fade(&self, hero_a: f32) -> plx_ui::widgets::WashRamp {
-        let tiles_top = self.grid.shelves.first().map_or(SHELF_TOP, |shelf| shelf.base_y() + CARD_DY);
-        shelf_fade(tiles_top, hero_a)
+    fn shelf_fade(&self, k: f32, sp: f32, preview: bool) -> plx_ui::widgets::WashRamp {
+        let first_top = self.grid.shelves.first().map_or(SHELF_TOP, |shelf| shelf.base_y() + CARD_DY);
+        // On the grid page the fade anchors to the FOCUSED shelf's rest line, not the
+        // first shelf scrolled off the top (whose ramp would blacken the whole header).
+        let tiles_top = if preview {
+            first_top + (PREVIEW_REST_Y + CARD_DY - first_top) * sp.clamp(0.0, 1.0)
+        } else {
+            first_top
+        };
+        shelf_fade(tiles_top, k)
     }
 
     /// **The backdrop's shade of THIS frame**: the fixed left shade joined with the shelf fade, the
@@ -2574,82 +3211,276 @@ impl HomeScreen {
     fn backdrop_shade(&self, env: &Env) -> Option<plx_ui::widgets::WashScrim> {
         let art_a = reveal(self.backdrop.tex.0, &self.backdrop.art)
             .max(reveal(self.backdrop.outgoing_tex.0, &self.backdrop.outgoing_art));
-        let k = env.hero_a * art_a;
-        (k > 0.01).then(|| home_shade(self.shelf_fade(k), k))
+        let k = backdrop_shade_k(env.hero_a, art_a, self.backdrop.preview);
+        // The tint is the displayed film's dominant colour, EASED between films
+        // (`ShadeInk`): read straight off the new item it recoloured in one frame
+        // over a picture still dissolving from the old one.
+        let ink = self.backdrop.ink.ink();
+        (k > 0.01).then(|| home_shade(self.shelf_fade(k, env.sp, self.backdrop.preview), k, ink))
+    }
+
+    /// **The focus preview's copy, crossfading between cards by alpha only**
+    /// ([`PreviewFade`]): the outgoing card's title/metadata/badges/synopsis fade
+    /// out at the fixed ladder's places while the incoming card's fade in over
+    /// them. No transform on text, ever — movement is what read as shaking.
+    fn draw_preview_content(&self, view: HubsView<'_>, p: Painter, item: &PmsMovie, measure: &dyn Measure) {
+        let (previous, prev_a, cur_a) = self.preview_fade.alphas(item);
+        if let Some(prev) = previous.filter(|_| prev_a > 0.01)
+            .and_then(|id| self.item_by_identity(view, id))
+        {
+            hero_content(prev, p.alpha(prev_a), 0.0, measure);
+        }
+        if cur_a > 0.01 {
+            hero_content(item, p.alpha(cur_a), 0.0, measure);
+        }
     }
 
     fn draw_hero(
         &self,
         view: HubsView<'_>,
-        env: &Env,
+        _env: &Env,
         p: Painter,
-        page_alpha: f32,
+        _page_alpha: f32,
         focus: Option<Located>,
         measure: &dyn Measure,
-        press_scale: plx_machine::machine::PressRead<u32>,
+        _press_scale: plx_machine::machine::PressRead<u32>,
     ) {
-        let Some(hero) = self.selected_hero(view) else {
+        // The fading-in half of the header crossfade while the page arrives from
+        // the status read-out: the focused poster's copy and its Play pill, and
+        // nothing else. No carousel content or pager (owner, 2026-12-15).
+        if status_read(view).is_some() {
             return;
-        };
-        if let Some((out_x, in_x)) = self.slide_offsets() {
-            if let Some(old) = self.outgoing_hero(view) {
-                let po = p.translate(out_x, 0.0);
-                hero_content(old.item, po, out_x, measure);
-                self.draw_hero_actions(old.item, env, po, out_x, false, page_alpha, focus, measure, press_scale);
-            }
-            let pi = p.translate(in_x, 0.0);
-            hero_content(hero.item, pi, in_x, measure);
-            self.draw_hero_actions(hero.item, env, pi, in_x, true, page_alpha, focus, measure, press_scale);
-        } else {
-            hero_content(hero.item, p, 0.0, measure);
-            self.draw_hero_actions(hero.item, env, p, 0.0, true, page_alpha, focus, measure, press_scale);
         }
-        self.draw_pagers(view, hero.item, env, p, measure);
-    }
-
-    /// **The pagers: one per page, drawn on the page they belong to.** The dots and chevron are part
-    /// of the hero's action row (they stand after that hero's Info disc), so each page of a flip
-    /// carries its own at the page's own slide offset, with its own dot lit — the outgoing page's
-    /// pager leaves with it and the incoming page's arrives with it, instead of one pager staying
-    /// put over the slide and jumping to the next hero's row when it ends.
-    fn draw_pagers(&self, view: HubsView<'_>, hero: &PmsMovie, env: &Env, p: Painter, measure: &dyn Measure) {
-        // Follow the shelf's focus motion so the pager recedes and returns with the card.
-        let p = if self.holds_page(0) {
-            let focus_mix = self.grid.shelves.first().map_or(0.0, |shelf| shelf.band_expand().clamp(0.0, 1.0));
-            p.alpha(1.0 - (1.0 - theme::hero::HOME_PAGER_SHELF_ALPHA) * focus_mix)
-        } else {
-            p
-        };
-        let draw = |hero: &PmsMovie, index: usize, p: Painter| {
-            if let Some((dots, pager)) = self.pager(view, hero, index, measure) {
-                dots.centered_y(pager.dots_x, HERO_PAGER_CY).draw(env, p);
-                plx_ui::icons::draw(p, Icon::Chevron, pager.chevron, theme::hero::INK_SECONDARY);
-            }
-        };
-        if let Some((out_x, in_x)) = self.slide_offsets() {
-            if let Some(old) = self.outgoing_hero(view) {
-                draw(old.item, Self::index_of(view, self.outgoing.as_ref()), p.translate(out_x, 0.0));
-            }
-            draw(hero, self.carousel_index(view), p.translate(in_x, 0.0));
-        } else {
-            draw(hero, self.carousel_index(view), p);
+        let preview = self.header_item_for(view, focus);
+        if let Some(item) = preview {
+            self.draw_preview_content(view, p, item, measure);
+            self.draw_play_button(view, item, _env, p, focus, measure, _press_scale);
         }
     }
 
-    /// The billboard's pager for `hero`, the one at pool index `index`: its page dots (that one set)
-    /// and where the group stands ([`hero_pager`]), after that hero's Info disc. `None` for a single
-    /// hero, which has nothing to page. It is not a focus stop and records no hit rect.
-    fn pager(&self, view: HubsView<'_>, hero: &PmsMovie, index: usize, measure: &dyn Measure) -> Option<(PageDots, PagerRects)> {
-        if view.hero_count() <= 1 {
-            return None;
+    /// **Rating pills on the posters**: each visible card's provider scores
+    /// ([`poster_rating_badges`]) as small dark pills along the poster's foot, drawn over
+    /// the shelves (the focused tile's glow included) and under the preview header, which
+    /// covers the shelves resting above the focused one. Cards with no score the server
+    /// sent draw nothing.
+    fn draw_poster_badges<H: HomeLike>(&self, f: &DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter, focused_only: bool) {
+        // Owner's locked proportions (2026-12-15): pill 71x29 at poster width
+        // 250, radius 7, tight frame, content scaled up with the frame.
+        const PILL_GAP: f32 = 6.0;
+        const INSET: f32 = 6.0;
+        let focused_row = self.focused_row(self.visible_focus(f.focus.current));
+        // Badges ride their posters under the sticky header, never over it.
+        let p = if env.sp > 0.02 {
+            p.clipped(Rect::new(0.0, GRID_CLIP_Y, SCR_W, SCR_H - GRID_CLIP_Y))
+        } else { p };
+        for row in 0..self.rows.len() {
+            if !self.shelf_on_screen(row)
+                || shelf_row_alpha_at(row, focused_row, env.sp, self.grid.base_y(row)) <= 0.01 {
+                continue;
+            }
+            for (col, elem) in self.rows[row].elems.iter().enumerate() {
+                if focused_only && self.selection_grid(self.visible_focus(f.focus.current)) != Some((row, col)) {
+                    continue;
+                }
+                let Some(item) = self.item_at(view, row, col) else { continue };
+                let badges = poster_rating_badges(item);
+                if badges.is_empty() {
+                    continue;
+                }
+                let Some(placed) = Focusable::<H>::place(self, elem, f.cx, At::Drawn) else { continue };
+                let r = placed.rect;
+                if r.x + r.w < 0.0 || r.x > SCR_W || r.y + r.h < plx_ui::widgets::TOP_BAR_BOTTOM || r.y > SCR_H {
+                    continue;
+                }
+                // The group stands CENTRED on the poster's foot; a pill that would run
+                // past the poster's edge drops off the end rather than shrinking.
+                // Every pill the SAME width (owner, 2026-12-15); a group that
+                // would run past the poster's edge drops pills off the end.
+                let (mut cells, badge_h) = poster_pill_cells(&badges, f.measure);
+                let avail = r.w - INSET * 2.0;
+                let pill_w = POSTER_PILL_W;
+                while cells.len() > 1
+                    && pill_w * cells.len() as f32 + PILL_GAP * (cells.len() - 1) as f32 > avail {
+                    cells.pop();
+                }
+                if pill_w > avail {
+                    continue;
+                }
+                // Clustered centre group with small gaps (owner locked, 2026-12-15).
+                let gap = 5.0;
+                let total = pill_w * cells.len() as f32
+                    + gap * cells.len().saturating_sub(1) as f32;
+                // The pill group is FIXED-SIZE 1:1 content riding a tile whose
+                // drawn rect scales/scrolls through fractional pixels: snap the
+                // group origin to whole composited pixels (see
+                // `poster_pill_origin`), so ground, ring, mark and value move
+                // together in whole-pixel steps instead of the internally
+                // snapped icon/glyphs stepping against a sub-pixel ground.
+                let (mut x, y) = poster_pill_origin(r, total, INSET, p.dx(), p.dy());
+                for (art, text, content_w) in &cells {
+                    let pill = Rect::new(x, y, pill_w, POSTER_PILL_H);
+                    p.rrect(pill, POSTER_PILL_RADIUS, POSTER_PILL_RADIUS, theme::POSTER_BADGE_BG);
+                    p.rring(pill, POSTER_PILL_RADIUS, 1.5, theme::with_a(theme::TEXT_PRIMARY, 0.55));
+                    // Content starts on a whole pixel too: the provider badge's
+                    // ground then shares the origin its text/icon mask snap to.
+                    let mut text_x = snap_px(x + (pill_w - content_w) * 0.5, p.dx());
+                    if let Some(art) = art {
+                        // The owner's mockup: [IMDb yellow badge] 8.3 | [gold-circle m]
+                        // 88% | [tomato] 94%. The IMDb and TMDB badge grounds share
+                        // ONE height (`badge_h`), snapped at the top so their inset
+                        // from the pill border is the same on both.
+                        use plx_data::metadata::RatingArt as A;
+                        let badge_cy = snap_px(y + (POSTER_PILL_H - badge_h) * 0.5, p.dy())
+                            + badge_h * 0.5;
+                        let mark_cy = snap_px(y + (POSTER_PILL_H - POSTER_PILL_MARK_D) * 0.5, p.dy())
+                            + POSTER_PILL_MARK_D * 0.5;
+                        match art {
+                            A::Imdb => {
+                                text_x += plx_ui::widgets::imdb_badge(
+                                    p, text_x, badge_cy, badge_h, f.measure) + POSTER_PILL_MARK_GAP;
+                            }
+                            A::Tmdb => {
+                                text_x += plx_ui::widgets::tmdb_badge(
+                                    p, text_x, badge_cy, badge_h, f.measure) + POSTER_PILL_MARK_GAP;
+                            }
+                            A::PopcornUpright | A::PopcornSpilled => {
+                                plx_ui::widgets::audience_mark(p, text_x, mark_cy, POSTER_PILL_MARK_D);
+                                text_x += POSTER_PILL_MARK_D + POSTER_PILL_MARK_GAP;
+                            }
+                            _ => {
+                                for (mask, tint) in super::registry::captions::rating_mark(*art) {
+                                    plx_ui::icons::draw(p, *mask,
+                                        Rect::new(text_x, mark_cy - POSTER_PILL_MARK_D * 0.5,
+                                            POSTER_PILL_MARK_D, POSTER_PILL_MARK_D), *tint);
+                                }
+                                if !super::registry::captions::rating_mark(*art).is_empty() {
+                                    text_x += POSTER_PILL_MARK_D + POSTER_PILL_MARK_GAP;
+                                }
+                            }
+                        }
+                    }
+                    plx_ui::label::Label::new(text.as_ptr(), POSTER_PILL_VALUE_SIZE, theme::TEXT_PRIMARY)
+                        .bold()
+                        .draw(p, Rect::new(text_x, y, x + pill_w - text_x, POSTER_PILL_H));
+                    x += pill_w + gap;
+                }
+            }
         }
-        let (label, progress) = hero_action(hero);
-        let info = hero_rects(measure, hero, &label, progress.is_some()).info;
-        let dots = PageDots::new(view.hero_count()).active(index);
-        let pager = hero_pager(info.x + info.w, dots.width());
-        Some((dots, pager))
     }
 
+    /// **The 20% dim over the shelves** (owner, 2026-12-15): on the grid page everything
+    /// below the info header — posters and the background behind them — sits under a
+    /// 20% black overlay so the focused poster pops; the header itself stays bright.
+    /// The focused tile (and its rating pills) repaint over the dim.
+    fn draw_dim_overlay<H: HomeLike>(&self, f: &mut DrawFrame<'_, '_, H>, view: HubsView<'_>, env: &Env, p: Painter) {
+        let alpha = dim_alpha(
+            self.focused_row(self.visible_focus(f.focus.current)).is_some(),
+        );
+        if alpha <= 0.01 {
+            return;
+        }
+        p.rect(
+            Rect::new(0.0, PREVIEW_REST_Y, SCR_W, SCR_H - PREVIEW_REST_Y),
+            0.0,
+            theme::scrim_black(alpha),
+            theme::scrim_black(alpha),
+            0.0,
+        );
+        if let Some((row, col)) = self.selection_grid(self.visible_focus(f.focus.current)) {
+            if let (Some(shelf), Some(_)) = (self.grid.shelves.get(row), self.hub(view, row)) {
+                let p = p.clipped(Rect::new(0.0, GRID_CLIP_Y, SCR_W, SCR_H - GRID_CLIP_Y));
+                shelf.paint_focused_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), Some(col));
+            }
+        }
+        self.draw_poster_badges(f, view, env, p, true);
+    }
+
+    /// **The sticky focus-preview header**: on the grid page the hero (and its preview info)
+    /// has faded out with the dive, so a card focused in ANY row — not just the one peeking
+    /// under the billboard — shows its title, metadata and synopsis here instead, over a
+    /// dominant-colour gradient of its own artwork, at the hero ladder's own place. It
+    /// crossfades with the hero preview (`1 - hero_a` against the hero's `hero_a`, same
+    /// content at the same place), so the dive never blanks the info. The focused shelf
+    /// rests below it ([`PREVIEW_REST_Y`]); shelves above rest under the gradient. The
+    /// gradient's ink is the backdrop shade's own eased ink ([`ShadeInk`]), dissolving
+    /// with the art so a poster change never recolours it in one frame, and the
+    /// gradient itself dithers (`Painter::grad4_dithered`): undithered, its slow ramp
+    /// banded into horizontal treads that travelled as the ink changed. The text names
+    /// the focused card at once, crossfading by alpha ([`PreviewFade`]), with the
+    /// lone Play pill under the synopsis acting on that same title.
+    fn draw_preview_header(&self, view: HubsView<'_>, env: &Env, p: Painter,
+        focus: Option<Located>, measure: &dyn Measure,
+        press: plx_machine::machine::PressRead<u32>) {
+        let alpha = 1.0 - env.hero_a;
+        if alpha <= 0.01 || self.slide_offsets().is_some() || status_read(view).is_some() {
+            return;
+        }
+        // The focused poster, or the standing one while focus is on Play
+        // or the strip.
+        let preview = self.header_item_for(view, focus);
+        let Some(item) = preview else { return };
+        let ink = self.backdrop.ink.ink();
+        let p = p.alpha(alpha);
+        let top = theme::with_a(ink, PREVIEW_HEADER_INK_A);
+        let bot = theme::with_a(ink, 0.0);
+        p.grad4_dithered(
+            Rect::new(0.0, 0.0, SCR_W, PREVIEW_REST_Y + theme::space::LG),
+            [top, top, bot, bot],
+        );
+        self.draw_preview_content(view, p, item, measure);
+        self.draw_play_button(view, item, env, p, focus, measure, press);
+    }
+
+    /// Whether `item` stands in the Continue Watching row — the only
+    /// row the Play pill may stand for (owner, 2026-12-15).
+    fn in_deck(&self, view: HubsView<'_>, item: &PmsMovie) -> bool {
+        self.rows.iter()
+            .position(|r| r.identity == HomeHubIdentity::ContinueWatching)
+            .and_then(|row| self.hub(view, row))
+            .is_some_and(|hub| hub.items.iter().any(|m| m.sid == item.sid && m.rk == item.rk))
+    }
+
+    /// The header's lone Play button (owner, 2026-12-15): the old slide's
+    /// pill — play icon, remaining time while resuming, inline progress —
+    /// standing alone under the synopsis for the title the header names,
+    /// on Continue Watching ONLY; every row below it draws no pill.
+    /// No bookmark, no Info, no dots. It crossfades with the header copy
+    /// by the painter's alpha and never transforms except its focus pop.
+    fn draw_play_button(&self, view: HubsView<'_>, item: &PmsMovie, env: &Env, p: Painter,
+        focus: Option<Located>, measure: &dyn Measure,
+        press: plx_machine::machine::PressRead<u32>) {
+        let _ = focus;
+        if self.play_item(view).is_none() { return; }
+        // Crossfade with the header copy ([`PreviewFade`]): the outgoing
+        // poster's pill (its remaining time, its width) fades out as the
+        // incoming one's fades in, at the same fixed place.
+        let (previous, prev_a, cur_a) = self.preview_fade.alphas(item);
+        if let Some(prev) = previous.filter(|_| prev_a > 0.01)
+            .and_then(|id| self.item_by_identity(view, id))
+            .filter(|prev| Self::playable(prev) && self.in_deck(view, prev))
+        {
+            self.draw_play_pill(prev, env, p.alpha(prev_a), measure, press);
+        }
+        if cur_a > 0.01 && Self::playable(item) && self.in_deck(view, item) {
+            self.draw_play_pill(item, env, p.alpha(cur_a), measure, press);
+        }
+    }
+
+    fn draw_play_pill(&self, item: &PmsMovie, env: &Env, p: Painter,
+        measure: &dyn Measure, press: plx_machine::machine::PressRead<u32>) {
+        let (label, progress) = hero_action(item);
+        let pill = play_rect(measure, &label, progress.is_some());
+        let mut button = Button::new(label.as_ptr(), theme::size::BODY, pill)
+            .icon(Icon::Play)
+            .focus_mix(self.hero_pop.focus(0))
+            .scale(self.hero_pop.scale_with(0, press));
+        if let Some(progress) = progress {
+            button = button.inline_progress(progress);
+        }
+        button.draw(env, p);
+    }
+
+    #[cfg(test)]
     fn draw_hero_actions(
         &self,
         hero: &PmsMovie,
@@ -2715,7 +3546,12 @@ impl HomeScreen {
     /// left a heading already on screen undrawn until the first card pixel crossed the bottom
     /// edge, so it popped in mid-scroll.
     fn shelf_on_screen(&self, row: usize) -> bool {
-        let base_y = self.grid.base_y(row);
+        self.shelf_on_screen_dy(row, 0.0)
+    }
+
+    /// [`Self::shelf_on_screen`] at the row's drawn offset ([`shelf_peek_dy`]).
+    fn shelf_on_screen_dy(&self, row: usize, dy: f32) -> bool {
+        let base_y = self.grid.base_y(row) + dy;
         let top = heading_y(base_y, self.grid.lift(row));
         let bottom = base_y + self.row_style(row).h + self.grid.under_band(row);
         on_axis(top, bottom - top, SCR_H, 0.0)
@@ -2729,21 +3565,36 @@ impl HomeScreen {
         p: Painter,
         heading: Option<usize>,
     ) {
+        let focused_row = self.focused_row(self.visible_focus(f.focus.current)).or(heading);
+        // Shelves scroll UNDER the sticky header: clipped below its copy and
+        // Play pill, an incoming row emerges from under the header instead
+        // of sliding over the title/synopsis (owner video, 2026-12-15).
+        let p = if env.sp > 0.02 {
+            p.clipped(Rect::new(0.0, GRID_CLIP_Y, SCR_W, SCR_H - GRID_CLIP_Y))
+        } else { p };
         for row in 0..self.rows.len() {
+            let row_alpha = shelf_row_alpha_at(row, focused_row, env.sp, self.grid.base_y(row));
+            if row_alpha <= 0.01 {
+                continue;
+            }
+            let p = p.alpha(row_alpha);
             let Some(hub) = self.hub(view, row) else {
                 continue;
             };
-            if !self.shelf_on_screen(row) {
+            // The next row peeks: drawn pulled up so its heading and a poster
+            // sliver stand at the bottom edge ([`shelf_peek_dy`]).
+            let dy = shelf_peek_dy(self.grid.base_y(row), env.sp);
+            if !self.shelf_on_screen_dy(row, dy) {
                 continue;
             }
-            let row_y = self.grid.base_y(row);
+            let row_y = self.grid.base_y(row) + dy;
             let hy = heading_y(row_y, self.grid.lift(row));
             if ui_cards::heading_visible(p, hy) {
                 // The heading rides the page under the chrome, which stays: it fades by where it is
                 // DRAWN (`scroll_chrome`'s clearance, at the place the lift leaves it) and is gone
                 // before it reaches the chip, so no ink of it ever stands over the chip's rows. The
                 // focused row's heading rests whole: its drawn place is clear of the ramp.
-                let alpha = env.sp * plx_ui::scroll_chrome::clearance_under_shown_chrome(hy);
+                let alpha = row_alpha * env.sp * plx_ui::scroll_chrome::clearance_under_shown_chrome(hy);
                 if let Some(linked) = self.heading_widget(view, row).filter(|_| env.sp > 0.02) {
                     let m = linked.measure(f.measure);
                     let focus_t = f32::from(heading == Some(row) && env.sp > 0.5);
@@ -2769,23 +3620,31 @@ impl HomeScreen {
             }
             if let Some(shelf) = self.grid.shelves.get(row) {
                 if shelf.has_ghosts() {
-                    shelf.paint_ghosts(f, p, &self.ghost_source(shelf), self.section(row));
+                    shelf.paint_ghosts(f, p, &self.ghost_source(shelf), self.section_dy(row, dy));
                 }
-                shelf.paint_resting(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+                let held = self.selection_grid(self.visible_focus(f.focus.current))
+                    .filter(|(r, _)| *r == row).map(|(_, col)| col);
+                shelf.paint_resting_held(f, p, &self.cards_with(f.cx, view, row), self.section_dy(row, dy), held);
             }
         }
-        // The focused tile after every row, so its glow overlaps the neighbouring rows.
-        if let Some((row, _)) = self.focused_grid(self.visible_focus(f.focus.current)) {
+        // The selected tile after every row, so its glow overlaps the neighbouring rows.
+        if let Some((row, col)) = self.selection_grid(self.visible_focus(f.focus.current)) {
             if let (Some(shelf), Some(_)) = (self.grid.shelves.get(row), self.hub(view, row)) {
-                shelf.paint_focused(f, p, &self.cards_with(f.cx, view, row), self.section(row));
+                shelf.paint_focused_held(f, p, &self.cards_with(f.cx, view, row), self.section(row), Some(col));
             }
         }
     }
 
     /// Where row `row`'s tiles are drawn: the top of the tile (screen space), clipped under the top bar.
     fn section(&self, row: usize) -> SectionFrame {
+        self.section_dy(row, 0.0)
+    }
+
+    /// [`Self::section`] at the row's drawn offset ([`shelf_peek_dy`], draw only:
+    /// stops and placement keep the natural geometry).
+    fn section_dy(&self, row: usize, dy: f32) -> SectionFrame {
         SectionFrame {
-            y: self.grid.base_y(row) + CARD_DY,
+            y: self.grid.base_y(row) + dy + CARD_DY,
             clip: Rect::new(0.0, plx_ui::widgets::TOP_BAR_BOTTOM, SCR_W, SCR_H - plx_ui::widgets::TOP_BAR_BOTTOM),
             // what stands under this row's caption is the next shelf's heading, as it is drawn
             below_rise: self.grid.lift(row + 1),
@@ -2794,7 +3653,7 @@ impl HomeScreen {
 
     /// The cards `shelf`'s landing is fading out, in the order it names them.
     fn ghost_source(&self, shelf: &Shelf) -> GhostCards<'_> {
-        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(), deck_press: self.deck_press }
+        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect() }
     }
 
     /// Row `row`'s cards as `cards::Shelf` reads them.
@@ -2836,7 +3695,10 @@ impl HomeScreen {
         if !f.records_stops() { return; }
         let focus = f.focus.current;
         let (slots, hero_len) = self.hero_slots(view);
-        if self.snap.pos < 0.5 {
+        // The Play pill stands in the header whenever its title can play
+        // (and the status read-out's action in its place): it takes its
+        // pointer stop whenever it is drawn.
+        if hero_len > 0 {
             for &slot in &slots[..hero_len] {
                 let elem = hero_elem(slot);
                 let Some(placed) = Focusable::<H>::place(self, &elem, f.cx, At::Drawn) else {
@@ -2863,13 +3725,16 @@ impl HomeScreen {
         // from the hero (`OnlyIfFocused`, `pointable` is false while the hero is up).
         {
             let hero_up = self.snap.pos < 0.5;
-            let focused_row = self.focused_grid(focus).map(|(row, _)| row).filter(|_| !hero_up);
+            let focused_row = self.focused_row(focus).filter(|_| !hero_up);
             for (row_index, row) in self.rows.iter().enumerate() {
                 // Keep the whole focused row hoverable while vertical reveal is in flight.
                 // Other partially visible rows must not steal focus as they pass the pointer.
                 let row_focused = focused_row == Some(row_index);
                 // A row off screen has nothing to hit; only the focused one keeps its stops.
-                if !row_focused && !self.shelf_on_screen(row_index) {
+                // On the grid page the other shelves are not drawn — except the next
+                // row's peek ([`shelf_row_alpha`]), which is a signpost, not a target —
+                // so they take no pointer stops either.
+                if !row_focused && (focused_row.is_some() || !self.shelf_on_screen(row_index)) {
                     continue;
                 }
                 // Every tile of the row shares one y, so one answer says whether a pointer passing
@@ -2913,9 +3778,9 @@ impl HomeScreen {
     ) -> Option<&'a PmsMovie> {
         let view = H::hubs(cx);
         match self.focused_loc(focus)? {
-            Located::Hero(_) => self.selected_hero(view).map(|h| h.item),
+            Located::Hero(_) => self.header_item_for(view, Some(Located::Hero(0))),
             Located::Item(row, col) => self.item_at(view, row, col),
-            Located::Heading(_) => None,
+            Located::Heading(_) | Located::SeeMore(_) => None,
         }
     }
 
@@ -2930,18 +3795,18 @@ impl HomeScreen {
     /// How many cards shelf `row` holds, once the catalog has projected it.
     #[cfg(feature = "devtriggers")]
     pub fn shelf_len(&self, row: usize) -> Option<usize> {
-        self.rows.get(row).map(|projection| projection.elems.len())
+        self.rows.get(row).map(|projection| projection.row_len())
     }
 
     /// Every card's pop as the draw paints it, shelf by shelf (`focus` the engine's focus): what a route test
     /// reads to say a card the focus has left is at EXACT rest (see `World::card_pops`).
     #[cfg(any(test, feature = "test-support"))]
     pub fn probe_card_pops(&self, focus: Option<FocusKey<u32>>) -> Vec<Vec<f32>> {
-        let at = self.focused_grid(focus);
+        let at = self.selection_grid(focus);
         self.rows.iter().enumerate().map(|(row, projection)| {
             let col = at.filter(|&(r, _)| r == row).map(|(_, c)| c);
             let Some(shelf) = self.grid.shelves.get(row) else { return Vec::new() };
-            (0..projection.elems.len()).map(|i| shelf.drawn_pop(i, col)).collect()
+            (0..projection.row_len()).map(|i| shelf.drawn_pop(i, col)).collect()
         }).collect()
     }
 
@@ -3002,7 +3867,7 @@ impl HomeScreen {
     ) -> Option<FocusKey<u32>> {
         Some(FocusKey {
             entry: self.entry,
-            elem: *self.rows.get(row)?.elems.get(col)?,
+            elem: self.rows.get(row)?.elem_at_col(col)?,
         })
     }
 }
@@ -3042,7 +3907,7 @@ impl LogicalState for HomeScreen {
             // focus decision reads it, and it is not hashed (the way `status_ms` is not).
             hold_hint: _,
             // Wall-clock airing phase stamp of the Live TV row: invalidation tracker only.
-            live_clock_stamp: _ } = self;
+            live_clock_stamp: _, preview_art: _, header_item: _, header_in_deck: _, play_return: _, preview_fade: _, exit_prompt: _, exit_return: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -3098,37 +3963,17 @@ impl LogicalState for HomeScreen {
 
 impl<H: HomeLike> Focusable<H> for HomeScreen {
     fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+        if self.exit_prompt.groups(out, cx.measure) {
+            return;
+        }
         if self.plaintext_alert.groups(out) {
             return;
         }
         let view = H::hubs(cx);
         let hero_len = self.hero_len(view);
-        let hero_end = self
+        let hero_rect = self
             .hero_button_rect(view, self.hero_last_slot(view), cx.measure)
-            .unwrap_or(Rect::new(MARGIN_X, HERO_ROW_Y, 0.0, HERO_CTRL_D));
-        out.push(GroupSpec {
-            id: HERO_GROUP,
-            kind: GroupKind::Row { wrap: false },
-            seat: Seat::First,
-            // The hero is reached only through declared strip/first-shelf links. Its fixed
-            // billboard extent remains on the page while folded and must never win a geometric
-            // search from a lower shelf.
-            reachable: AxisMask(0),
-            edge: [
-                EdgeRule::Geometric,
-                EdgeRule::Geometric,
-                EdgeRule::Screen,
-                EdgeRule::Screen,
-            ],
-            extent: Rect::new(
-                MARGIN_X,
-                HERO_ROW_Y,
-                hero_end.x + hero_end.w - MARGIN_X,
-                HERO_CTRL_D,
-            ),
-            len: hero_len,
-            elem: ElemKind::Control,
-        });
+            .unwrap_or(Rect::new(MARGIN_X, PLAY_Y, 0.0, HERO_CTRL_D));
         let band_row = self.band_row(cx.focus.current, 0);
         for (row, projection) in self.rows.iter().enumerate() {
             let top = GRID_TOP_Y + self.shelf_top(row, band_row, self.band_open_at(band_row)) - self.grid.scroll_target;
@@ -3168,24 +4013,52 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                     SCR_W - 2.0 * MARGIN_X,
                     style_of(&projection.identity).h + plx_ui::caption_policy::band_h(&hub_policy(&projection.identity, self.caption_policy)),
                 ),
-                len: projection.elems.len(),
+                len: projection.row_len(),
                 elem: ElemKind::Card,
+            });
+        }
+        if hero_len > 0 {
+            out.push(GroupSpec {
+            id: HERO_GROUP,
+            kind: GroupKind::Row { wrap: false },
+            seat: Seat::First,
+            // Play is reached only through declared links (Up from the first
+            // row, Down from the strip): its extent in the header must never
+            // win a geometric search from a lower shelf and skip a row. It
+            // stands AFTER the shelves so a no-focus fallback seats the
+            // first row (Continue Watching), where Home opens.
+            reachable: AxisMask(0),
+            edge: [
+                EdgeRule::Geometric,
+                EdgeRule::Geometric,
+                EdgeRule::Screen,
+                EdgeRule::Screen,
+            ],
+            extent: hero_rect,
+            len: hero_len,
+            elem: ElemKind::Control,
             });
         }
     }
 
     fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
+        if let Some(answer) = self.exit_prompt.group_of(*key) {
+            return answer;
+        }
         if let Some(answer) = self.plaintext_alert.group_of(*key) {
             return answer;
         }
         match self.locate(*key)? {
             Located::Hero(slot) => self.hero_has(H::hubs(cx), slot).then_some(HERO_GROUP),
-            Located::Item(row, _) => self.rows.get(row).map(|r| r.group),
+            Located::Item(row, _) | Located::SeeMore(row) => self.rows.get(row).map(|r| r.group),
             Located::Heading(row) => self.rows.get(row).map(|r| heading_group(r.group)),
         }
     }
 
     fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
+        if let Some(step) = self.exit_prompt.neighbour(key, dir) {
+            return step;
+        }
         if let Some(step) = self.plaintext_alert.neighbour(key, dir) {
             return step;
         }
@@ -3204,13 +4077,17 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 Dir::Left if col > 0 => self
                     .rows
                     .get(row)
-                    .and_then(|r| r.elems.get(col - 1))
-                    .copied(),
+                    .and_then(|r| r.elem_at_col(col - 1)),
                 Dir::Right => self
                     .rows
                     .get(row)
-                    .and_then(|r| r.elems.get(col + 1))
-                    .copied(),
+                    .and_then(|r| r.elem_at_col(col + 1)),
+                _ => None,
+            },
+            // The tile is the row's last stop: Left returns to its last card.
+            Some(Located::SeeMore(row)) => match dir {
+                Dir::Left => self.rows.get(row)
+                    .and_then(|r| r.elems.len().checked_sub(1).and_then(|col| r.elem_at_col(col))),
                 _ => None,
             },
             // One element, LEFT/RIGHT inert; UP/DOWN are the group's doors.
@@ -3226,6 +4103,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
+        if let Some(placed) = self.exit_prompt.place(*key, cx.measure) {
+            return placed;
+        }
         if let Some(placed) = self.plaintext_alert.place(*key) {
             return placed;
         }
@@ -3272,13 +4152,17 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                     index: None,
                 })
             }
-            Located::Item(row, _) => {
+            Located::Item(row, _) | Located::SeeMore(row) => {
                 let shelf = self.grid.shelves.get(row)?;
                 if matches!(at, At::Drawn) {
                     return shelf.place(cx, &self.cards_with(cx, view, row), key, self.section(row), At::Drawn);
                 }
-                // Where it will settle: the dive's destination, the settled layout.
-                let col = self.item_col(row, *key)?;
+                // Where it will settle: the dive's destination, the settled layout. The
+                // tile's column is the one after the last card.
+                let col = match self.locate(*key) {
+                    Some(Located::SeeMore(_)) => self.rows.get(row)?.elems.len(),
+                    _ => self.item_col(row, *key)?,
+                };
                 let focus_row = self
                     .focused_grid(cx.focus.current)
                     .map(|(r, _)| r)
@@ -3307,20 +4191,23 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
+        if let Some(key) = self.exit_prompt.reconcile(want) {
+            return key;
+        }
         if let Some(key) = self.plaintext_alert.reconcile(want) {
             return key;
         }
         if let Some(located) = self.locate(want.elem) {
             let valid = match located {
                 Located::Hero(slot) => self.hero_has(H::hubs(cx), slot),
-                Located::Item(_, _) | Located::Heading(_) => true,
+                Located::Item(_, _) | Located::Heading(_) | Located::SeeMore(_) => true,
             };
             if valid {
                 return want;
             }
-            // The hero rotated to a title with no disc under a focus that was on it: Play, the
-            // control the disc sits beside, rather than a slide down onto the shelves.
-            if matches!(located, Located::Hero(_)) {
+            // Play's title left the catalog under a focus that was on it:
+            // the first shelf card, unless Play itself still stands.
+            if matches!(located, Located::Hero(_)) && self.hero_has(H::hubs(cx), 0) {
                 return FocusKey { entry: want.entry, elem: HERO_PLAY_ELEM };
             }
         }
@@ -3356,6 +4243,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     }
 
     fn seat(&self, group: GroupId, from: Placed, _cx: &Cx<'_, H>) -> FocusKey<u32> {
+        if let Some(key) = self.exit_prompt.seat(group, self.entry) {
+            return key;
+        }
         if let Some(key) = self.plaintext_alert.seat(group, self.entry) {
             return key;
         }
@@ -3378,18 +4268,27 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
                 elem: HERO_PLAY_ELEM,
             };
         };
+        // Down from Play lands back on the card focus left for it, not on
+        // the column under the pill.
+        if (from.rect.y - PLAY_Y).abs() < 1.0 {
+            if let Some(elem) = self.play_return.filter(|elem| {
+                matches!(self.locate(*elem), Some(Located::Item(r, _)) if r == row_index)
+            }) {
+                return FocusKey { entry: self.entry, elem };
+            }
+        }
         let col = ui_cards::column_near_x(
             from.rect.cx(),
             MARGIN_X,
             self.row_style(row_index).w + self.row_style(row_index).gap,
             self.row_style(row_index).w,
             self.grid.scroll_x(row_index),
-            row.elems.len(),
+            row.row_len(),
             from.index.unwrap_or(0) as usize,
         );
         FocusKey {
             entry: self.entry,
-            elem: row.elems.get(col).copied().unwrap_or(HERO_PLAY_ELEM),
+            elem: row.elem_at_col(col).unwrap_or(HERO_PLAY_ELEM),
         }
     }
 
@@ -3436,6 +4335,10 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     /// Every element of group `g` in index order: the hero's controls in ROW order, a shelf's cards
     /// (the window, placeholders included), a linked heading's one element, the alert's answers.
     fn a11y_elems(&self, g: GroupId, cx: &Cx<'_, H>, out: &mut Vec<u32>) {
+        if self.exit_prompt.is_open() {
+            EXIT_ANSWERS.elems(g, out);
+            return;
+        }
         if self.plaintext_alert.a11y_elems(g, out) {
             return;
         }
@@ -3445,7 +4348,7 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
         } else if let Some(row) = self.rows.iter().find(|r| heading_group(r.group) == g && r.link.is_some()) {
             out.push(heading_elem(row.group));
         } else if let Some(row) = self.rows.iter().find(|r| r.group == g) {
-            out.extend(row.elems.iter().copied());
+            out.extend((0..row.row_len()).filter_map(|col| row.elem_at_col(col)));
         }
     }
 
@@ -3453,6 +4356,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
     /// heading), and the projection of that candidate must answer the same path, so the two cannot
     /// disagree about what exists.
     fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, H>) -> Option<u32> {
+        if self.exit_prompt.is_open() {
+            return EXIT_ANSWERS.find(path);
+        }
         if let Some(found) = self.plaintext_alert.a11y_find(path) {
             return found;
         }
@@ -3474,6 +4380,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
             }
             (Some(Seg::Name("shelf")), Some(Seg::Index(row)), Some(Seg::Name("heading")), None, ..) => {
                 self.rows.get(row).map(|r| heading_elem(r.group))
+            }
+            (Some(Seg::Name("shelf")), Some(Seg::Index(row)), Some(Seg::Name("see_more")), None, ..) => {
+                self.rows.get(row).map(|r| see_more_elem(r.group))
             }
             _ => None,
         }?;
@@ -3562,6 +4471,9 @@ impl HomeScreen {
     /// not loaded while the press on the engine's focused element would land on another).
     fn element_a11y<H: HomeLike>(&self, key: &u32, cx: &Cx<'_, H>) -> Option<A11y<'_>> {
         // while the question is open its answers are the page's only elements
+        if self.exit_prompt.is_open() {
+            return EXIT_ANSWERS.a11y(*key);
+        }
         if let Some(answer) = self.plaintext_alert.a11y(*key) {
             return answer;
         }
@@ -3582,7 +4494,8 @@ impl HomeScreen {
                 // activation reads), because the carousel advances by itself: a bare `press home.hero.play`
                 // plays whatever title is showing at that frame. The failure read-out's lone action acts
                 // on no title, and an item with no key has no subject to name.
-                Some(match self.selected_hero(view).map(|hero| hero.item.rk.as_str()).filter(|rk| !rk.is_empty() && name != "action") {
+                Some(match self.header_item_for(view, self.focused_loc(cx.focus.current))
+                    .map(|item| item.rk.as_str()).filter(|rk| !rk.is_empty() && name != "action") {
                     Some(rk) => a.with_subject(rk.to_owned()),
                     None => a,
                 })
@@ -3597,6 +4510,11 @@ impl HomeScreen {
                 // not loaded, which `card_a11y` says by the same rule the shelf's draw skips it by
                 Some(ui_cards::card_a11y::<H, _>(shelf_path(projection, row), &self.cards_with(cx, view, row), col))
             }
+            Located::SeeMore(row) => {
+                let projection = self.rows.get(row)?;
+                Some(A11y::new(shelf_path(projection, row).name("see_more"), A11yRole::Button)
+                    .with_label(SEE_MORE_LABEL))
+            }
         }
     }
 
@@ -3605,7 +4523,10 @@ impl HomeScreen {
     fn hero_slots(&self, view: HubsView<'_>) -> ([usize; HERO_NBTN], usize) {
         match status_read(view) {
             Some((_, _, action)) => ([0, 0, 0], usize::from(action.is_some())),
-            None => self.selected_hero(view).map_or(([0, 1, 0], 2), |h| item_slots(h.item)),
+            // The header's lone Play button, when the standing title can
+            // play. No Info/disc seats. OK on a poster still opens its
+            // detail (or plays, Continue Watching per the deck setting).
+            None => ([0, 1, 0], usize::from(self.play_item(view).is_some())),
         }
     }
 
@@ -3648,15 +4569,12 @@ impl HomeScreen {
             }
             return status_overlay(view, &self.plaintext, &self.clock)?.action_frame_measured(measure);
         }
-        let hero = self.selected_hero(view)?.item;
-        let (label, progress) = hero_action(hero);
-        let rects = hero_rects(measure, hero, &label, progress.is_some());
-        match index {
-            0 => Some(rects.play),
-            1 => Some(rects.info),
-            2 => rects.disc,
-            _ => None,
+        if index != 0 {
+            return None;
         }
+        let item = self.play_item(view)?;
+        let (label, progress) = hero_action(item);
+        Some(play_rect(measure, &label, progress.is_some()))
     }
 }
 
@@ -3674,6 +4592,25 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
         if crate::registry::moved(&mut self.caption_policy, crate::registry::captions::policy_for(inputs)) | pressed {
             fx.invalidate(Provenance::Nav);
         }
+        match self.exit_prompt.step(ev, cx) {
+            PromptStep::Pass => {}
+            PromptStep::Done(handled) => return handled,
+            PromptStep::Answer(true) => {
+                fx.push(Fx::App(AppFx::Loop(LoopReq::ExitApp)));
+                return Handled::Yes;
+            }
+            PromptStep::Answer(false) => {
+                if let Some(elem) = self.exit_return.take() {
+                    self.reseat(
+                        FocusTarget::Elem(FocusKey { entry: self.entry, elem }),
+                        cx,
+                        fx,
+                    );
+                }
+                fx.invalidate(Provenance::Input);
+                return Handled::Yes;
+            }
+        }
         match self.plaintext_alert.step(ev, cx) {
             AlertStep::Pass => {}
             AlertStep::Done(handled) => return handled,
@@ -3681,7 +4618,11 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 if let Some(cmd) = cmd {
                     fx.push(Fx::App(AppFx::Session(cmd)));
                 }
-                self.reseat(FocusTarget::ContainerGroup(HERO_GROUP), cx, fx);
+                let target = self.rows.first().map_or(
+                    FocusTarget::ContainerGroup(HERO_GROUP),
+                    |row| FocusTarget::ContainerGroup(row.group),
+                );
+                self.reseat(target, cx, fx);
                 fx.invalidate(Provenance::Input);
                 return Handled::Yes;
             }
@@ -3696,17 +4637,16 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
         // card the screen shows only part of does only that (`reveal_press`).
         if let ScreenEvent::Input(InputEvent { kind: InputKind::Click { hit: Some(elem), .. }, .. }) = ev {
             if let Some(loc) = self.locate(*elem) {
-                self.reveal_press = matches!(loc, Located::Item(..))
+                self.reveal_press = matches!(loc, Located::Item(..) | Located::SeeMore(_))
                     .then(|| Focusable::<H>::place(self, elem, cx, At::Drawn))
                     .flatten()
                     .filter(|placed| placed.rect.y < 0.0 || placed.rect.y + placed.rect.h > SCR_H)
                     .map(|_| *elem);
                 self.free = false;
-                // a click on the Continue Watching row leaves the page where it is: the row is in view
-                if !matches!(loc, Located::Item(row, _) | Located::Heading(row) if self.holds_page(row)) {
-                    self.snap_target = if loc.on_grid() { 1.0 } else { 0.0 };
+                if loc.on_grid() {
+                    self.snap_target = 1.0;
                 }
-                if let Located::Item(row, _) = loc {
+                if let Located::Item(row, _) | Located::SeeMore(row) = loc {
                     if let Some(shelf) = self.grid.shelves.get_mut(row) { shelf.unfree(); }
                 }
                 fx.invalidate(Provenance::Input);
@@ -3721,7 +4661,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                         let top = self.grid.base_y(row);
                         self.shelf_on_screen(row) && *y >= top && *y < top + CARD_DY + self.row_style(row).h + self.grid.under_band(row)
                     });
-                    if let (Some(row), Some(n)) = (under, under.and_then(|row| self.rows.get(row)).map(|hub| hub.elems.len())) {
+                    if let (Some(row), Some(n)) = (under, under.and_then(|row| self.rows.get(row)).map(|hub| hub.row_len())) {
                         if let Some(shelf) = self.grid.shelves.get_mut(row) {
                             shelf.glide(*dx, n);
                             fx.invalidate(Provenance::Input);
@@ -3731,26 +4671,17 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 Handled::Yes
             }
             // A wheel (the pointer's edge glide, a fractional one every frame) moves the page
-            // itself, focus staying where it is: down from the hero into the shelves, then through
-            // them by `ROW_PITCH` a row; up through the shelves, then back to the hero.
+            // itself, focus staying where it is, through the shelves by `ROW_PITCH` a row.
+            // There is no hero page above the first shelf to wheel back to.
             ScreenEvent::Input(InputEvent { kind: InputKind::Wheel { dy }, .. }) => {
                 if !dy.is_finite() || self.rows.is_empty() {
                     return Handled::Yes;
                 }
                 self.free = true;
                 let max = self.max_scroll();
+                let min = self.rest_scroll_of(0);
                 let to = self.grid.scroll_target - dy * ROW_PITCH;
-                if *dy > 0.0 {
-                    if self.snap_target >= 0.5 && self.grid.scroll_target > 0.0 {
-                        self.grid.scroll_target = to.max(0.0);
-                    } else {
-                        self.snap_target = 0.0;
-                    }
-                } else if self.snap_target < 0.5 {
-                    self.snap_target = 1.0;
-                } else {
-                    self.grid.scroll_target = to.min(max.max(self.grid.scroll_target));
-                }
+                self.grid.scroll_target = to.clamp(min, max.max(self.grid.scroll_target));
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
             }
@@ -3766,7 +4697,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 self.adopt_shows(memory, H::hubs(cx));
                 self.restore(memory);
                 self.sync_catalog(cx);
-                self.cta_available = self.hero_len(H::hubs(cx)) > 0;
+                self.cta_available = !self.rows.is_empty() || self.hero_len(H::hubs(cx)) > 0;
                 if before != (self.projected_tuple(), self.place()) {
                     fx.invalidate(Provenance::Nav);
                 }
@@ -3843,6 +4774,18 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 self.feed_shelves(ev, cx, fx);
                 let from_loc = from.and_then(|key| self.locate(key.elem));
                 let to_loc = self.locate(to.elem);
+                // The header stands on the card focus rests on, and Down from
+                // Play returns to it: captured on the move itself, so Up to
+                // Play a beat after landing on a poster never swaps the
+                // header (or Play's title) back to the previous one.
+                if let Some(item) = self.preview_focus(H::hubs(cx), to_loc) {
+                    self.header_item = Some((item.sid, item.rk.clone()));
+                    if let Some(Located::Item(row, _)) = to_loc {
+                        self.header_in_deck = self.rows.get(row)
+                            .is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching);
+                    }
+                    self.play_return = Some(to.elem);
+                }
                 if *by == By::Script {
                     // A scripted arrival (a by-id `focus:`/`press:`) NAMES what the press that
                     // follows acts on, and the dispatcher queues that press in the same frame, before
@@ -3863,11 +4806,8 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 } else {
                     self.free = false;
                     match to_loc {
-                        Some(Located::Hero(_)) => self.snap_target = 0.0,
-                        // the Continue Watching row is in view on either page: it does not move it
-                        Some(Located::Item(row, _) | Located::Heading(row)) if self.holds_page(row) => {}
-                        Some(Located::Item(_, _) | Located::Heading(_)) => self.snap_target = 1.0,
-                        None => {}
+                        Some(Located::Item(_, _) | Located::Heading(_) | Located::SeeMore(_)) => self.snap_target = 1.0,
+                        _ => {}
                     }
                 }
                 // The jump to a saved region is what a restore can change that the page draws, beyond
@@ -3882,13 +4822,19 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     self.restore_reveal = false;
                     self.snap.jump(self.snap_target);
                     self.visible_activation = None;
-                    if let Some(Located::Item(row, col)) = to_loc {
+                    let reveal = match to_loc {
+                        Some(Located::Item(row, col)) => Some((row, col)),
+                        Some(Located::SeeMore(row)) =>
+                            self.rows.get(row).map(|hub| (row, hub.elems.len())),
+                        _ => None,
+                    };
+                    if let Some((row, col)) = reveal {
                         // The saved viewport is a preference, not an assertion about today's
                         // catalog order. Rest the reconciled item's shelf before first draw.
                         if let (Some(shelf), Some(hub)) =
                             (self.grid.shelves.get_mut(row), self.rows.get(row))
                         {
-                            let count = hub.elems.len();
+                            let count = hub.row_len();
                             let scroll = ui_cards::scroll_into_view(shelf.scroll(), col, count,
                                 style_of(&hub.identity).w, style_of(&hub.identity).gap, SCR_W - 2.0 * MARGIN_X);
                             shelf.restore_scroll(scroll, count);
@@ -3955,7 +4901,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     if let Some(shelf) = self.grid.shelves.get_mut(row) { shelf.reset_page_requests(); }
                 }
                 if matches!(self.focused_loc(cx.focus.current), Some(Located::Hero(_)))
-                    && self.flip(H::hubs(cx), direction, &cx.press)
+                    && self.step_deck(H::hubs(cx), direction)
                 {
                     fx.invalidate(Provenance::Input);
                     Handled::Yes
@@ -3966,27 +4912,21 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
             ScreenEvent::Input(InputEvent {
                 kind:
                     InputKind::Key {
-                        key: Key::Back,
+                        key,
+                        wcode,
                         edge: Edge::Down,
                         ..
                     },
                 ..
-            }) => {
-                if self.snap_target >= 0.5
-                    || self.snap.pos >= 0.5
-                    || self.focused_loc(cx.focus.current).is_some_and(Located::on_grid)
-                {
-                    self.snap_target = 0.0;
-                    self.visible_activation = cx
-                        .focus
-                        .current
-                        .filter(|key| key.entry == self.entry)
-                        .map(|_| HERO_PLAY_ELEM);
-                    fx.push(Fx::App(AppFx::Home(HomeReq::FoldToHero)));
-                    fx.invalidate(Provenance::Input);
-                } else {
-                    fx.push(Fx::App(AppFx::Loop(LoopReq::BackAtRoot)));
-                }
+            }) if *key == Key::Back || (*key == Key::Other && *wcode == WCODE_EXIT) => {
+                // Back at Home's root (and EXIT) asks before leaving:
+                // "Thoát ứng dụng?" Hủy / Thoát, seated on Hủy.
+                self.exit_return = cx.focus.current
+                    .filter(|k| k.entry == self.entry)
+                    .map(|k| k.elem);
+                self.exit_prompt.open_paragraphs(c"Thoát ứng dụng?", Vec::new());
+                self.reseat(FocusTarget::ContainerGroup(EXIT_GROUP), cx, fx);
+                fx.invalidate(Provenance::Input);
                 Handled::Yes
             }
             _ => Handled::No,
@@ -4028,44 +4968,58 @@ impl<H: HomeLike> Screen<H> for HomeScreen {
         RenderStrategy::Page
     }
     fn strip_reachable(&self) -> bool {
-        self.snap.pos < 0.5
+        // Up from the first row reaches the strip; there is no hero row between.
+        true
     }
     fn links(&self, out: &mut Vec<Link>) {
+        // **Every vertical door is declared.** The strip and Play stand in
+        // the header, geometrically nearer a deep row than the shelf above
+        // it (which rests a pitch off the top): left to the geometric
+        // search, Up from Phim Việt Nam skipped Continue Watching for the
+        // strip (owner video, 2026-12-15). Links win over geometry, so
+        // the chain is spelled out: strip <-> Play <-> first row <-> each
+        // next row, with a linked heading between its shelf and the one
+        // above. First match wins, so Play's Down door (to the row it
+        // returns to) precedes a linked first heading's.
+        // Down from the strip lands on Play only while it stands (focus
+        // last rested in Continue Watching, or nowhere yet); otherwise
+        // straight to the first row, since no Play stands below it.
+        let play_stands = self.header_item.is_none() || self.header_in_deck;
         out.push(Link {
             from: plx_ui::containers::tabs::STRIP,
             dir: Dir::Down,
-            to: HERO_GROUP,
+            to: if play_stands { HERO_GROUP }
+                else { self.rows.first().map_or(HERO_GROUP, |r| r.group) },
         });
         out.push(Link {
             from: HERO_GROUP,
             dir: Dir::Up,
             to: plx_ui::containers::tabs::STRIP,
         });
-        // A collection shelf's linked heading sits between the shelf above and its own cards:
-        // UP from any card reaches it, DOWN returns to the remembered card, and it is the next
-        // stop DOWN from the shelf above. The engine takes the FIRST matching link, so these
-        // precede the first shelf's UP door to the hero.
-        for (row, projection) in self.rows.iter().enumerate() {
-            if projection.link.is_none() {
-                continue;
-            }
-            let heading = heading_group(projection.group);
-            out.extend(linked_heading::links(heading, projection.group));
-            let above = row.checked_sub(1).map_or(HERO_GROUP, |r| self.rows[r].group);
-            out.push(Link { from: heading, dir: Dir::Up, to: above });
-            out.push(Link { from: above, dir: Dir::Down, to: heading });
+        if let Some(row) = self.play_return_row().and_then(|row| self.rows.get(row)) {
+            out.push(Link { from: HERO_GROUP, dir: Dir::Down, to: row.group });
         }
-        if let Some(first) = self.rows.first() {
-            out.push(Link {
-                from: HERO_GROUP,
-                dir: Dir::Down,
-                to: first.group,
-            });
-            out.push(Link {
-                from: first.group,
-                dir: Dir::Up,
-                to: HERO_GROUP,
-            });
+        for (row, projection) in self.rows.iter().enumerate() {
+            let above = if row == 0 {
+                HERO_GROUP
+            } else {
+                self.rows[row - 1].group
+            };
+            if projection.link.is_some() {
+                let heading = heading_group(projection.group);
+                out.extend(linked_heading::links(heading, projection.group));
+                out.push(Link { from: heading, dir: Dir::Up, to: above });
+                out.push(Link { from: above, dir: Dir::Down, to: heading });
+            } else {
+                out.push(Link { from: projection.group, dir: Dir::Up, to: above });
+                if row > 0 {
+                    out.push(Link {
+                        from: self.rows[row - 1].group,
+                        dir: Dir::Down,
+                        to: projection.group,
+                    });
+                }
+            }
         }
     }
     fn memory(&self) -> H::Memory {
@@ -4218,16 +5172,11 @@ fn hero_elem(slot: usize) -> u32 {
     }
 }
 
-/// The hero controls an item draws, in ROW order, as slots: Play, the bookmark disc when the item
-/// stands for a Watchlist title, then Info. The disc is second, as on Detail.
-fn item_slots(item: &PmsMovie) -> ([usize; HERO_NBTN], usize) {
-    if disc_hex(item).is_some() { ([0, 2, 1], 3) } else { ([0, 1, 0], 2) }
-}
-
 /// The catalog id the hero's bookmark disc acts on: the item's own, or its show's for a season or
 /// an episode. `None` (no `plex://movie|show` guid, or a collection) means no disc at all, which is
 /// what Detail does too; Home does not resolve a missing id through the server record as the item
 /// menu does, because the disc's presence moves the focus row and must not appear a beat late.
+#[cfg(test)]
 fn disc_hex(item: &PmsMovie) -> Option<[u8; 12]> {
     item.watchlist_subject().and_then(|(_, hex, _)| hex)
 }
@@ -4278,6 +5227,7 @@ impl HeroDisc {
     }
 
     /// The flip progress the page of the title `hex` draws its disc at.
+    #[cfg(test)]
     fn progress(&self, hex: [u8; 12]) -> f32 {
         match (self.of, self.prev) {
             (Some(h), _) if h == hex => self.flip.pos(),
@@ -4296,43 +5246,14 @@ impl HeroDisc {
 
 /// Where each hero control sits for one hero item (shared by the draw, the hit rects and the focus
 /// extent, so they cannot disagree).
+#[cfg(test)]
 struct HeroRects {
     play: Rect,
     disc: Option<Rect>,
     info: Rect,
 }
 
-/// **The billboard's pager: the page dots and the next chevron, in the action row after Info** (owner's
-/// board CW-13). The row is a flex at [`plx_ui::widgets::CONTROL_GAP`] (20); the dots group stands
-/// [`theme::space::LG`] (40: that gap and the group's own 20 px of margin-left) after the Info disc,
-/// and the chevron stands tight after the dots, one `CONTROL_GAP` between their ink (the board's
-/// 60 px chevron box at margin-left -24 is that, [`Item::glyph`] places the glyph by its ink), the
-/// whole group centred on the row's centre line ([`HERO_PAGER_CY`]). It follows the hero's Info disc,
-/// so it stands where that hero's buttons end.
-struct PagerRects {
-    /// The page dots' left edge.
-    dots_x: f32,
-    /// The chevron's box (drawn there so its ink is one gap after the dots').
-    chevron: Rect,
-}
-
-/// The pager after an Info disc whose right edge is `info_right`, for dots `dots_w` wide.
-fn hero_pager(info_right: f32, dots_w: f32) -> PagerRects {
-    let items = [Item::new(dots_w), Item::glyph(Icon::Chevron, HERO_PAGER_D)];
-    let row = plx_ui::hstack::HStack::new(
-        &items,
-        plx_ui::widgets::CONTROL_GAP,
-        plx_ui::hstack::Align::Leading(info_right + theme::space::LG),
-    );
-    let mut spans = row.placed();
-    let dots = spans.next().expect("the dots are present");
-    let chevron = spans.next().expect("the chevron is present");
-    PagerRects {
-        dots_x: dots.x,
-        chevron: Rect::new(chevron.box_x, HERO_PAGER_CY - HERO_PAGER_D * 0.5, HERO_PAGER_D, HERO_PAGER_D),
-    }
-}
-
+#[cfg(test)]
 fn hero_rects(measure: &dyn Measure, item: &PmsMovie, label: &std::ffi::CStr, inline_progress: bool) -> HeroRects {
     // One row: Play, the watchlist disc when the title has one (absent: no room, no gap), Info —
     // each exactly one gap after the one before it, measured between the visible marks
@@ -4353,6 +5274,18 @@ fn hero_rects(measure: &dyn Measure, item: &PmsMovie, label: &std::ffi::CStr, in
         Rect::new(x, HERO_ROW_Y, w, HERO_CTRL_D)
     };
     HeroRects { play: at(0), disc: has_disc.then(|| at(1)), info: at(2) }
+}
+
+/// The Play pill's rect: the old slide's width rule, integer-snapped so the
+/// pill never shimmers between posters, at [`PLAY_Y`].
+fn play_rect(measure: &dyn Measure, label: &std::ffi::CStr, inline_progress: bool) -> Rect {
+    let w = if inline_progress {
+        Button::progress_pill_width(measure, label, theme::size::BODY, Icon::Play)
+            .max(theme::hero::PLAY_MIN_W)
+    } else {
+        plx_appkit::hero_layout::play_width(measure, label)
+    };
+    Rect::new(MARGIN_X, PLAY_Y, w.ceil(), HERO_CTRL_D)
 }
 
 fn card_x(style: &RowStyle, col: usize, scroll: f32) -> f32 {
@@ -4384,15 +5317,16 @@ fn row_kind(identity: &HomeHubIdentity) -> HomeRowKind {
 
 fn kind_style(kind: HomeRowKind) -> &'static RowStyle {
     match kind {
-        HomeRowKind::Deck => &RowStyle::STILL,
+        HomeRowKind::Deck => &RowStyle::HOME,
         HomeRowKind::Live => &RowStyle::CHANNEL,
         HomeRowKind::Poster => &RowStyle::HOME,
     }
 }
 
-/// **The row style a hub's shelf is drawn in**: the Continue Watching row is a row of landscape
-/// stills ([`RowStyle::STILL`]), Live TV's Recent channels row uses 250×140 channel plates
-/// ([`RowStyle::CHANNEL`]), and every other hub a poster shelf ([`RowStyle::HOME`]).
+/// **The row style a hub's shelf is drawn in**: every library hub — Continue Watching
+/// included — is a portrait poster shelf ([`RowStyle::HOME`], 250×375: more titles across
+/// the panel than landscape stills, and the poster is the art a viewer recognises); only
+/// Live TV's Recent channels row uses 250×140 channel plates ([`RowStyle::CHANNEL`]).
 fn style_of(identity: &HomeHubIdentity) -> &'static RowStyle {
     kind_style(row_kind(identity))
 }
@@ -4400,9 +5334,9 @@ fn heading_y(row_y: f32, lift: f32) -> f32 {
     row_y - TITLE_DY - lift
 }
 /// The caption policy a shelf here follows: the stored Under posters setting, and for the Continue
-/// Watching deck (`deck`) [`NOTHING_UNDER_STILLS`](crate::registry::captions::NOTHING_UNDER_STILLS) (nothing under the stills: the status and bar are the still's own footer line).
+/// Watching row (`deck`) [`deck_policy`](crate::registry::captions::deck_policy) (its progress line always shows under the poster).
 fn shelf_policy(deck: bool, policy: plx_ui::caption_policy::CaptionPolicy) -> plx_ui::caption_policy::CaptionPolicy {
-    if deck { return crate::registry::captions::NOTHING_UNDER_STILLS }
+    if deck { return crate::registry::captions::deck_policy(&policy) }
     policy
 }
 fn is_live_hub(identity: &HomeHubIdentity) -> bool {
@@ -4411,7 +5345,7 @@ fn is_live_hub(identity: &HomeHubIdentity) -> bool {
 fn kind_policy(kind: HomeRowKind, policy: plx_ui::caption_policy::CaptionPolicy) -> plx_ui::caption_policy::CaptionPolicy {
     match kind {
         HomeRowKind::Live => crate::registry::captions::live_tv_policy(),
-        HomeRowKind::Deck => crate::registry::captions::NOTHING_UNDER_STILLS,
+        HomeRowKind::Deck => crate::registry::captions::deck_policy(&policy),
         HomeRowKind::Poster => policy,
     }
 }
@@ -4476,26 +5410,24 @@ impl<K: Fn(usize) -> HomeRowKind> ShelfColumn<K> {
     /// at the shelf's top. A rest that depends on the band and on the direction of the last move is
     /// not a rest a heading can be kept out of the chrome by.
     ///
-    /// The shelf under the Continue Watching row rests with that row still standing above it (the
-    /// grid's resting place of the handoff's board: the stills on top, the next shelf below), so
-    /// the move down from the stills to it scrolls as little as it can: nothing while the shelf's
-    /// focused two-line label block (the worst the Under posters setting draws) still ends above
-    /// the bottom overscan edge, and otherwise just enough to bring it there
-    /// ([`Self::block_overrun`]). The footer under a still ([`theme::STILL_FOOTER_DROP`]) adds height to the
-    /// row, which carries the shelf below it lower.
+    /// Continue Watching is a portrait poster row like the rest, too tall to share the
+    /// grid page with the shelf under it, so no row gets a shallower rest: one rule.
     fn rest(&self, row: usize) -> f32 {
-        let rule = ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll());
-        if row == 1 && (self.kind_of)(0) == HomeRowKind::Deck {
-            return self.block_overrun(row).min(rule);
-        }
-        rule
-    }
-
-    /// How far below the bottom overscan edge shelf `row`'s focused two-line label block would end
-    /// if the page stood at scroll 0 (never negative): the least scroll that keeps it inside.
-    fn block_overrun(&self, row: usize) -> f32 {
-        let end = GRID_TOP_Y + self.top(row, None, 0.0) + CARD_DY + self.style(row).h + ui_cards::TileLabel::height(true);
-        (end - (SCR_H - MARGIN_Y)).max(0.0)
+        // The shelf rests at [`PREVIEW_REST_Y`], below the sticky focus-preview header, not
+        // at `GRID_TOP_Y` under the top bar: that much less scroll, never past either end.
+        let at_grid_top = ui_cards::grid_rest_scroll_at(row, self.top(row, None, 0.0), self.max_scroll());
+        // Negative for the first shelf: the header stands in the document space
+        // above it, so its rest scrolls the document down by that much.
+        let below_header = at_grid_top - (PREVIEW_REST_Y - GRID_TOP_Y);
+        // …but never so little scroll that the focused shelf's caption block falls past
+        // the bottom overscan edge (the shelf under a taller deck, near the document end).
+        // Not floored at 0: the first shelf's floor is negative (its caption
+        // block fits whole under the header), and flooring it pinned row 0
+        // at `GRID_TOP_Y`, posters over the header copy (owner, 2026-12-15).
+        let caption_floor = GRID_TOP_Y + self.top(row, Some(row), band_open_of(false, self.policy))
+            + CARD_DY + self.style(row).h + ui_cards::TileLabel::height(true)
+            - (SCR_H - MARGIN_Y);
+        below_header.max(caption_floor.min(at_grid_top))
     }
 
     /// The document's end, with the LAST shelf's band open.
@@ -4563,6 +5495,7 @@ fn hero_logo_source(item: &PmsMovie) -> &str {
         }
     })
 }
+#[cfg(test)]
 fn prefetch_order(cur: i32, n: i32, out: &mut [i32; 2 * HERO_PREFETCH]) -> usize {
     if n <= 1 {
         return 0;
@@ -4581,10 +5514,12 @@ fn prefetch_order(cur: i32, n: i32, out: &mut [i32; 2 * HERO_PREFETCH]) -> usize
     count
 }
 /// Is the billboard up, so its neighbours' backdrops are held ([`HomeScreen::prefetch`])?
+#[cfg(test)]
 fn neighbours_armed(snap: f32) -> bool {
     snap < 0.05
 }
 /// …and is it also settled, so the neighbours' logos may be warmed?
+#[cfg(test)]
 fn prefetch_armed(snap: f32, sliding: bool) -> bool {
     neighbours_armed(snap) && !sliding
 }
@@ -4592,7 +5527,7 @@ fn prefetch_armed(snap: f32, sliding: bool) -> bool {
 /// The copy beneath the title. Playback progress lives in the action row.
 enum HeroLine<'a> {
     Premise(&'a str),
-    Metadata { identity: String, date: String, length: String, genres: String, quality: Option<String>, range: Option<&'static str>, rating: &'a str },
+    Metadata { identity: String, date: String, length: String, genres: String, score: String, quality: Option<String>, range: Option<&'static str>, rating: &'a str },
 }
 
 fn hero_resumes(hero: &PmsMovie) -> bool {
@@ -4655,15 +5590,312 @@ fn hero_line(hero: &PmsMovie) -> Option<HeroLine<'_>> {
         };
         let range = if is_show { None } else { fmt::dynamic_range(plx_base::detail_parts::DynamicRange::carried(hero.hdr, hero.dolby_vision)) };
         let rating = hero.rating.trim();
-        if !(identity.is_empty() && date.is_empty() && length.is_empty() && genres.is_empty() && quality.is_none() && range.is_none() && rating.is_empty()) {
-            return Some(HeroLine::Metadata { identity, date, length, genres, quality, range, rating });
+        let score = hero.audience_rating.filter(|s| *s > 0.0)
+            .map_or_else(String::new, |s| fmt::decimal(f64::from(s), 1));
+        if !(identity.is_empty() && date.is_empty() && length.is_empty() && genres.is_empty() && score.is_empty() && quality.is_none() && range.is_none() && rating.is_empty()) {
+            return Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating });
         }
     }
     Some(first_sentence(&hero.summary)).filter(|s| !s.is_empty()).map(HeroLine::Premise)
 }
 
-/// **Home's hero text** (owner's board CW-13 v2): the title (clearLogo, or its typed fallback) and ONE
-/// metadata block beneath it. The identity band is one line in reading ink. A premise can wrap.
+/// The short synopsis under a metadata band: the summary's first sentence, for the kinds that
+/// carry a band. A premise line already IS that sentence, so it gets no second copy.
+fn hero_synopsis_text<'a>(hero: &'a PmsMovie, line: &Option<HeroLine<'a>>) -> Option<&'a str> {
+    match line {
+        Some(HeroLine::Metadata { .. }) => Some(first_sentence(&hero.summary)).filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
+/// The hero info area's tech-badge row height: 46px shrunk 20% (owner,
+/// 2026-12-15: the format icons were too big), rounded to whole pixels.
+const RATING_ROW_H: f32 = 37.0;
+/// Tech-badge proportions at 80% of the original: label/micro type
+/// (26/22), side padding (MD 24), inter-pill gap (SM 16), speaker icon
+/// (26), corner radius (10) and outline (2).
+const TECH_BADGE_LABEL: i32 = 21;
+const TECH_BADGE_MICRO: i32 = 18;
+const TECH_BADGE_PAD_X: f32 = 19.0;
+const TECH_BADGE_GAP: f32 = 13.0;
+const TECH_BADGE_ICON: f32 = 21.0;
+const TECH_BADGE_ICON_GAP: f32 = 6.0;
+const TECH_BADGE_RADIUS: f32 = 8.0;
+const TECH_BADGE_BORDER: f32 = 1.6;
+
+/// One tech badge: one or two lines, its outline colour, and whether it is the gold 4K.
+struct TechBadge {
+    lines: Vec<&'static str>,
+    colour: [f32; 4],
+    gold: bool,
+    speaker: bool,
+}
+
+/// **The info header's tech badges**, only what the row data supports: resolution,
+/// Blu-ray source, Dolby Vision/HDR, codec, audio channels, audio/subtitle languages.
+/// Languages need `Stream[]` in the listing; where PMS omits it they simply don't appear.
+fn tech_badges(item: &PmsMovie) -> Vec<TechBadge> {
+    // A collection has no video to badge. A show/season badges from its
+    // representative episode's media facts, fetched with the hubs
+    // (`pms::enrich_cards`); without them the fields below are empty
+    // and no badge stands.
+    if item.kind == plx_data::pms::KIND_COLLECTION {
+        return Vec::new();
+    }
+    let mut out: Vec<TechBadge> = Vec::new();
+    macro_rules! push {
+        ($lines:expr, $colour:expr) => {
+            out.push(TechBadge { lines: $lines, colour: $colour, gold: false, speaker: false })
+        };
+    }
+    match item.video_resolution.as_deref() {
+        Some("4k") => out.push(TechBadge { lines: vec!["4K"], colour: theme::GOLD_BADGE_BORDER, gold: true, speaker: false }),
+        Some("1080") => push!(vec!["1080p"], theme::TEXT_PRIMARY),
+        Some("720") => push!(vec!["720p"], theme::TEXT_PRIMARY),
+        _ => {}
+    }
+    if item.bluray {
+        push!(vec!["BluRay"], theme::TECH_BLUE);
+    }
+    if item.dolby_vision {
+        push!(vec!["Dolby", "Vision"], theme::TECH_ORANGE);
+    } else if item.hdr {
+        push!(vec!["HDR"], theme::TECH_ORANGE);
+    }
+    match item.vcodec.to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "x265" => push!(vec!["H.265", "HEVC"], theme::TECH_GREEN),
+        "h264" | "avc" | "x264" => push!(vec!["H.264", "AVC"], theme::TECH_GREEN),
+        "av1" => push!(vec!["AV1"], theme::TECH_GREEN),
+        _ => {}
+    }
+    if let Some(ch) = item.audio_channels {
+        let label = match ch { 1 => "1.0", 2 => "2.0", 6 => "5.1", 8 => "7.1", _ => "" };
+        if !label.is_empty() {
+            out.push(TechBadge { lines: vec![label], colour: theme::TECH_GREY, gold: false, speaker: true });
+        }
+    }
+    let mut langs: Vec<&str> = Vec::new();
+    for code in item.audio_langs.iter().chain(item.sub_langs.iter()) {
+        if !langs.contains(&code.as_str()) {
+            langs.push(code.as_str());
+        }
+    }
+    for code in langs.into_iter().take(3) {
+        let (label, colour): (&'static str, [f32; 4]) = match code {
+            "eng" => ("ENG", theme::TECH_RED),
+            "vie" => ("VIE", theme::TECH_GREEN),
+            "jpn" => ("JPN", theme::TECH_GREY),
+            "kor" => ("KOR", theme::TECH_GREY),
+            "chi" | "zho" => ("CHI", theme::TECH_GREY),
+            _ => continue,
+        };
+        push!(vec![label], colour);
+    }
+    out
+}
+
+/// A tech pill's text width and whole width, on WHOLE pixels: the measured text
+/// width is fractional, and pills laid out on fractional x shimmered by sub-pixel
+/// steps between posters (owner video, 2026-12-15). The label centres in the
+/// rounded-up text box, so nothing is clipped.
+fn tech_badge_w(badge: &TechBadge, measure: &dyn Measure) -> (f32, f32) {
+    let size = if badge.lines.len() > 1 { TECH_BADGE_MICRO } else { TECH_BADGE_LABEL };
+    let text_w = badge.lines.iter()
+        .map(|l| measure.width_str(l, size, true)).fold(0.0f32, f32::max)
+        .ceil();
+    let icon_w = if badge.speaker { TECH_BADGE_ICON + TECH_BADGE_ICON_GAP } else { 0.0 };
+    (text_w, icon_w + text_w + TECH_BADGE_PAD_X * 2.0)
+}
+
+/// Draw the tech pills from `x` at row top `y`; returns the x after the last pill.
+/// Coloured outline, translucent dark ground, white bold text (gold for 4K),
+/// rounded ~8px; two-line badges stack their lines small. Every pill stands on
+/// whole pixels ([`tech_badge_w`]).
+fn draw_tech_badges(p: Painter, x: f32, y: f32, badges: &[TechBadge], measure: &dyn Measure) -> f32 {
+    let mut x = x.round();
+    let y = y.round();
+    for badge in badges {
+        let two = badge.lines.len() > 1;
+        let size = if two { TECH_BADGE_MICRO } else { TECH_BADGE_LABEL };
+        let (text_w, w) = tech_badge_w(badge, measure);
+        let icon_w = if badge.speaker { TECH_BADGE_ICON + TECH_BADGE_ICON_GAP } else { 0.0 };
+        if x + w > MARGIN_X + HERO_COL_W {
+            break;
+        }
+        let pill = Rect::new(x, y, w, RATING_ROW_H);
+        p.rrect(pill, TECH_BADGE_RADIUS, TECH_BADGE_RADIUS, theme::POSTER_BADGE_BG);
+        p.rring(pill, TECH_BADGE_RADIUS, TECH_BADGE_BORDER, badge.colour);
+        let mut text_x = x + TECH_BADGE_PAD_X;
+        if badge.speaker {
+            plx_ui::icons::draw(p, Icon::Audio,
+                Rect::new(text_x, y + (RATING_ROW_H - TECH_BADGE_ICON) * 0.5, TECH_BADGE_ICON, TECH_BADGE_ICON), theme::TEXT_PRIMARY);
+            text_x += icon_w;
+        }
+        let ink = if badge.gold { theme::GOLD_BADGE_TEXT } else { theme::TEXT_PRIMARY };
+        let line_h = if two { RATING_ROW_H * 0.5 } else { RATING_ROW_H };
+        for (i, line) in badge.lines.iter().enumerate() {
+            if let Ok(text) = std::ffi::CString::new(*line) {
+                plx_ui::label::Label::new(text.as_ptr(), size, ink).bold()
+                    .h(plx_ui::label::HAlign::Center)
+                    .draw(p, Rect::new(text_x, y + line_h * i as f32, text_w, line_h));
+            }
+        }
+        x += w + TECH_BADGE_GAP;
+    }
+    if badges.is_empty() { x } else { x + TECH_BADGE_GAP }
+}
+
+/// Owner's locked poster-pill proportions (2026-12-15): 71x29 at a 250px
+/// poster, radius 7, at most three pills, group centred on the poster's foot.
+/// The pill does NOT scale with the focus pop — it is fixed-size content
+/// anchored to the drawn tile (see [`poster_pill_origin`]).
+const POSTER_PILL_W: f32 = 71.0;
+const POSTER_PILL_H: f32 = 29.0;
+const POSTER_PILL_RADIUS: f32 = 7.0;
+/// Provider mark box (tomato/popcorn icon, audience circle).
+const POSTER_PILL_MARK_D: f32 = 16.0;
+const POSTER_PILL_MARK_GAP: f32 = 4.0;
+const POSTER_PILL_VALUE_SIZE: i32 = 15;
+/// IMDb/TMDB badge-ground height: 2.5% under the 16px mark box (owner,
+/// 2026-12-15: shrink 2-3%, just enough for a clear inset from the pill
+/// border — no more). ONE height for both badges, exactly.
+const POSTER_PILL_BADGE_H: f32 = POSTER_PILL_MARK_D * 0.975;
+/// Least clear space between a pill's content and its border, each side.
+/// [`poster_pill_cells`] shrinks the badge grounds below
+/// [`POSTER_PILL_BADGE_H`] only when a wide value would break this.
+const POSTER_PILL_MIN_INSET: f32 = 3.0;
+
+/// Snap `v` to a whole composited pixel, folding the painter's translate
+/// (`offset`) in and back out — the contract text and icon masks already
+/// draw under (`plx_gfx::gfx::snap`, `ui::icons::blit`).
+fn snap_px(v: f32, offset: f32) -> f32 {
+    plx_gfx::gfx::snap(v + offset) - offset
+}
+
+/// **Where a poster-pill group stands**: centred on the drawn tile's foot,
+/// `inset` above its bottom edge, with the origin snapped to whole
+/// composited pixels.
+///
+/// The tile's drawn rect is the focus-pop spring's output (scale 1.0-1.09)
+/// plus the shelf's scroll spring, so its foot and centre cross fractional
+/// pixels every frame of a focus move. The pills themselves are fixed-size
+/// 1:1 content: their icon masks and glyphs snap to whole pixels inside
+/// their own draws, while an unsnapped pill ground/ring glides sub-pixel —
+/// the mark visibly steps and shimmers against its own pill ("shakes/
+/// blurs"). Snapping the group origin (the pill size, gap and stride are
+/// already whole pixels, so every pill in the group lands whole) makes the
+/// whole pill move together in 1px steps, at most half a pixel from the
+/// ideal centred/foot position, and keeps every edge and texel sharp. The
+/// pill is deliberately NOT drawn at the tile's fractional scale, and not
+/// pinned to the settled focused rect either: it follows the drawn foot, so
+/// it never floats off a still-growing tile or sinks into a shrinking one.
+fn poster_pill_origin(poster: Rect, total_w: f32, inset: f32, dx: f32, dy: f32) -> (f32, f32) {
+    (
+        snap_px(poster.x + (poster.w - total_w) * 0.5, dx),
+        snap_px(poster.y + poster.h - inset - POSTER_PILL_H, dy),
+    )
+}
+
+/// A pill group's cells — `(mark, value text, content width)` per pill, at
+/// most three — and the ONE badge-ground height its IMDb/TMDB badges draw
+/// at. That height is [`POSTER_PILL_BADGE_H`] unless a badge pill's content
+/// would come within [`POSTER_PILL_MIN_INSET`] of the pill border (a wide
+/// value in a wide font), in which case both badge grounds shrink together
+/// in small steps until the inset holds: the yellow/blue grounds never
+/// touch or overflow the border, and their heights stay exactly equal.
+fn poster_pill_cells(
+    badges: &[(Option<plx_data::metadata::RatingArt>, String)],
+    measure: &dyn Measure,
+) -> (Vec<(Option<plx_data::metadata::RatingArt>, std::ffi::CString, f32)>, f32) {
+    use plx_data::metadata::RatingArt as A;
+    let build = |badge_h: f32| {
+        let mut cells = Vec::new();
+        for (art, badge) in badges.iter().take(3) {
+            let Ok(text) = std::ffi::CString::new(badge.as_str()) else { continue };
+            let mark_w = match art {
+                Some(A::Imdb) => plx_ui::widgets::imdb_badge_w(badge_h, measure) + POSTER_PILL_MARK_GAP,
+                Some(A::Tmdb) => plx_ui::widgets::tmdb_badge_w(badge_h, measure) + POSTER_PILL_MARK_GAP,
+                Some(a) if !super::registry::captions::rating_mark(*a).is_empty() =>
+                    POSTER_PILL_MARK_D + POSTER_PILL_MARK_GAP,
+                _ => 0.0,
+            };
+            let content_w = mark_w + measure.width(&text, POSTER_PILL_VALUE_SIZE, true);
+            cells.push((*art, text, content_w));
+        }
+        cells
+    };
+    let max_content = POSTER_PILL_W - POSTER_PILL_MIN_INSET * 2.0;
+    let mut badge_h = POSTER_PILL_BADGE_H;
+    let mut cells = build(badge_h);
+    while badge_h > 10.0
+        && cells.iter().any(|(art, _, w)| matches!(art, Some(A::Imdb | A::Tmdb)) && *w > max_content)
+    {
+        badge_h -= 0.2;
+        cells = build(badge_h);
+    }
+    (cells, badge_h)
+}
+
+/// **A poster's rating pills**: the full provider scores (`Rating[]`,
+/// enriched onto the card by `pms::enrich_cards`) when the card carries
+/// them, else the flat rating pair the hub row already carries
+/// (`sort_info.rating`/`rating_image` for the critic score,
+/// `audience_rating`/`audience_image` for the audience one). The flat
+/// pair alone loses providers Detail shows — Spider-Man's RT tomato
+/// behind an IMDb/TMDB pair — which is why the array wins. IMDb quotes
+/// out of ten; Rotten Tomatoes (critic tomato, audience popcorn) and
+/// TMDB quote percentages. Only scores the server sent appear: a
+/// critic score whose provider image is missing or unknown is not
+/// badged (its units would be a guess), while an audience score with
+/// no image still reads as the audience's own number. At most three
+/// pills, priority: IMDb, audience, Rotten Tomatoes, then TMDB.
+fn poster_rating_badges(item: &PmsMovie) -> Vec<(Option<plx_data::metadata::RatingArt>, String)> {
+    use plx_data::metadata::RatingArt as A;
+    use plx_ui::fmt::RatingScale;
+    // (priority rank, mark, label) — one pill per rank.
+    let mut ranked: Vec<(u8, Option<A>, String)> = Vec::new();
+    let push = |art: Option<A>, value: f64, critic: bool, ranked: &mut Vec<(u8, Option<A>, String)>| {
+        if !value.is_finite() || value <= 0.0 { return; }
+        // The mark IS the provider for RT (tomato / popcorn, drawn as
+        // the gold-circle audience "m"); IMDb and TMDB carry name badges.
+        let (rank, label) = match art {
+            Some(A::Imdb) => (0, plx_ui::fmt::rating_score(RatingScale::OutOfTen, value)),
+            Some(A::PopcornUpright | A::PopcornSpilled) =>
+                (1, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            Some(A::TomatoFresh | A::TomatoCertified | A::TomatoRotten) =>
+                (2, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            Some(A::Tmdb) => (3, plx_ui::fmt::rating_score(RatingScale::Percent, value)),
+            None if !critic => (4, format!("Aud {}", plx_ui::fmt::rating_score(RatingScale::OutOfTen, value))),
+            None => return,
+        };
+        if !ranked.iter().any(|(r, _, _)| *r == rank) {
+            ranked.push((rank, art, label));
+        }
+    };
+    if !item.ratings.is_empty() {
+        for rating in &item.ratings {
+            push(Some(rating.art), rating.value, rating.critic, &mut ranked);
+        }
+    } else {
+        let info = item.sort_info.as_ref();
+        let slots = [
+            (info.and_then(|i| i.rating), info.map_or("", |i| i.rating_image.as_str()), true),
+            (item.audience_rating.map(f64::from), info.map_or("", |i| i.audience_image.as_str()), false),
+        ];
+        for (value, image, critic) in slots {
+            if let Some(value) = value {
+                push(A::from_image(image), value, critic, &mut ranked);
+            }
+        }
+    }
+    ranked.sort_by_key(|(rank, _, _)| *rank);
+    ranked.truncate(3);
+    ranked.into_iter().map(|(_, art, label)| (art, label)).collect()
+}
+
+/// **Home's hero text** (owner's board CW-13 v2, plus the focus preview's info): the title
+/// (clearLogo, or its typed fallback), the metadata band beneath it, and the short synopsis
+/// under that. The identity band is one line in reading ink. A premise can wrap.
 fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     if !on_axis(
         MARGIN_X + dx,
@@ -4674,13 +5906,30 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
         return;
     }
     let (stack, line) = hero_ladder(hero);
-    HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), hero_title(hero), LogoRung::Hero)
+    HeroLogo::new(hero.sid.raw(), hero_logo_source(hero), &hero_title(hero), LogoRung::Hero)
         .draw(p, hero_title_band(&stack), measure);
     let Some(block) = stack.block else { return };
+    let synopsis = hero_synopsis_text(hero, &line);
     match line {
-        Some(HeroLine::Metadata { identity, date, length, genres, quality, range, rating }) => {
-            let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, block.h);
-            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres], quality.as_deref(), range, rating, measure);
+        Some(HeroLine::Metadata { identity, date, length, genres, score, quality, range, rating }) => {
+            let r = Rect::new(MARGIN_X, block.y, HERO_COL_W, HOME_LABEL_H);
+            let _ = (quality, range, &score);
+            plx_ui::widgets::hero_metadata(p, r, &[&identity, &date, &length, &genres], None, None, rating, measure);
+            // Tech badges only under the metadata band (owner, 2026-12-15:
+            // rating pills live on the poster, not in the header). The badge row
+            // is RESERVED whether or not this item has badges, and the synopsis
+            // stands at its fixed slot below it: a row that appears and vanishes
+            // between posters shook the copy up and down (owner video, 2026-12-15).
+            let tech = tech_badges(hero);
+            let below = block.y + HOME_LABEL_H + theme::space::SM;
+            if !tech.is_empty() {
+                draw_tech_badges(p, MARGIN_X, below, &tech, measure);
+            }
+            if let Some(synopsis) = synopsis {
+                home_synopsis(synopsis).draw(p, Rect::new(
+                    MARGIN_X, below + RATING_ROW_H + theme::space::SM,
+                    theme::hero::HOME_SYNOPSIS_W, 0.0));
+            }
         }
         Some(HeroLine::Premise(premise)) => {
             home_synopsis(premise).draw(p, Rect::new(MARGIN_X, block.y, theme::hero::HOME_SYNOPSIS_W, 0.0));
@@ -4689,23 +5938,39 @@ fn hero_content(hero: &PmsMovie, p: Painter, dx: f32, measure: &dyn Measure) {
     }
 }
 
-/// The title Home's hero shows: an episode's SHOW (the clearLogo is the show's), else the item's own.
-fn hero_title(hero: &PmsMovie) -> &str {
-    if hero.kind == 3 && !hero.show_title.is_empty() { &hero.show_title } else { &hero.title }
+/// The title Home's hero shows: an episode's SHOW (the clearLogo is the show's), a season's
+/// show plus its own name ("Phàm Nhân · Season 1" — a bare "Season 1" names nothing), else
+/// the item's own.
+fn hero_title(hero: &PmsMovie) -> Cow<'_, str> {
+    if hero.kind == 3 && !hero.show_title.is_empty() {
+        Cow::Borrowed(&hero.show_title)
+    } else if hero.kind == plx_data::pms::KIND_SEASON && !hero.show_title.is_empty()
+        && !hero.title.is_empty() && hero.title.trim() != hero.show_title.trim()
+    {
+        Cow::Owned(format!("{} · {}", hero.show_title.trim(), hero.title.trim()))
+    } else {
+        Cow::Borrowed(&hero.title)
+    }
 }
 
-/// **Home's hero ladder for one hero** and the line it stands on ([`hero_line`]): the one place the
-/// block's height is decided, which [`hero_content`] draws on. A label
-/// is one [`HOME_LABEL_H`]; a premise is as tall as its lines (one or two), so a one-line premise
-/// brings the title down a line.
+/// The hero info block's FIXED height: the metadata line, the tech-badge row and
+/// two synopsis lines, reserved whole for every item whether it fills them or not.
+const HOME_BLOCK_H: f32 = HOME_LABEL_H
+    + theme::space::SM
+    + RATING_ROW_H
+    + theme::space::SM
+    + HOME_LABEL_H * theme::hero::HOME_SYNOPSIS_LINES as f32;
+
+/// **Home's hero ladder for one hero** and the line it stands on ([`hero_line`]): the
+/// one place the block's height is decided, which [`hero_content`] draws on. The
+/// height is [`HOME_BLOCK_H`] for EVERY item — metadata or premise, badges or none,
+/// one synopsis line or two. It used to be measured per item, so the title, metadata,
+/// badges and synopsis all re-laid themselves between posters and the header copy
+/// shook while the backdrop stood still (owner video, 2026-12-15). Shorter copy
+/// leaves air at the block's foot; nothing moves.
 fn hero_ladder(hero: &PmsMovie) -> (plx_ui::landing_hero::HomeStack, Option<HeroLine<'_>>) {
     let line = hero_line(hero);
-    let block_h = match &line {
-        Some(HeroLine::Metadata { .. }) => Some(HOME_LABEL_H),
-        Some(HeroLine::Premise(premise)) => Some(home_synopsis(premise).measure_h(theme::hero::HOME_SYNOPSIS_W)),
-        None => None,
-    };
-    (home_rows(hero_logo::band_h(LogoRung::Hero), block_h), line)
+    (home_rows(hero_logo::band_h(LogoRung::Hero), Some(HOME_BLOCK_H)), line)
 }
 
 /// The column the title (clearLogo or typed) is bottom-anchored in, on [`hero_ladder`]'s rung.
@@ -4723,20 +5988,16 @@ pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_test
 /// The cards a landing removed, each under the element it had, in the order the shelf names them
 /// (`Shelf::ghost_keys`); a card the screen did not keep is `None` and is not drawn.
 struct GhostCards<'a> {
-    deck_press: plx_plex::plex::session::DeckPress,
-    cards: Vec<Option<&'a (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>>,
+    cards: Vec<Option<&'a (u32, Arc<PmsMovie>)>>,
 }
 
 impl GhostCards<'_> {
     fn item(&self, i: usize) -> Option<&PmsMovie> {
-        self.cards.get(i).copied().flatten().map(|(_, movie, _)| &**movie)
+        self.cards.get(i).copied().flatten().map(|(_, movie)| &**movie)
     }
 
-    /// **The facts a ghost draws from**: only the Continue Watching row ever leaves ghosts, so each
-    /// is a deck card, opted in to the deck's art walk with the keys it was stashed with, as the
-    /// live row's ([`HomeCards::facts`]) is.
     fn facts(&self, i: usize) -> Option<plx_ui::tile::TileFacts<'_>> {
-        self.cards.get(i).copied().flatten().map(|(_, movie, keys)| tile_facts::for_deck(movie, keys))
+        self.item(i).map(tile_facts::of)
     }
 }
 
@@ -4752,18 +6013,13 @@ impl<H: HomeLike> CardSource<H> for GhostCards<'_> {
         self.cards.iter().position(|c| c.is_some_and(|(elem, ..)| elem == e))
     }
     fn art(&self, i: usize) -> Art<'_> {
-        Art::Still(self.facts(i))
+        Art::Poster(self.facts(i))
     }
     fn label(&self, _i: usize) -> ui_cards::TileLabel {
         ui_cards::TileLabel::default()
     }
-    /// A still draws its own bar in its footer ([`Self::overlay`]), as the live row's does.
-    fn progress(&self, _i: usize) -> Option<f32> {
-        None
-    }
-    /// The fading still keeps the footer it had ([`tile_facts::deck_overlay`](crate::registry::tile_facts::deck_overlay)).
-    fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
-        if let Some(facts) = self.facts(i) { crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press) }
+    fn progress(&self, i: usize) -> Option<f32> {
+        self.item(i).and_then(PmsMovie::resume_frac)
     }
     fn loaded(&self, i: usize) -> bool {
         self.item(i).is_some_and(|item| !item.rk.is_empty())
@@ -4791,7 +6047,7 @@ impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
 }
 
 impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
-    /// Is this row the Continue Watching deck of landscape stills?
+    /// Is this row the Continue Watching row (portrait posters, like every library row)?
     fn deck(&self) -> bool {
         self.home.rows.get(self.row).is_some_and(|r| r.identity == HomeHubIdentity::ContinueWatching)
     }
@@ -4811,31 +6067,26 @@ impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
         lv.channels.iter().find(|ch| ch.sid == item.sid && ch.dvr == dvr && ch.channel == channel)
     }
 
-    /// **The facts card `i` draws from.** A deck card opts in to the deck's art walk (Plex's cover,
-    /// our composite, then its title in type) with the keys the row was projected with; every other
-    /// card, and a deck card whose keys are not the projection's (a frame between a publication and
-    /// its projection, a card past the projected window), is [`tile_facts::of`]: no deck, the old
-    /// chain. The pointer test is what makes the keys safe to read by position.
+    /// Is card `i` the row's trailing "Xem thêm" tile?
+    fn is_tile(&self, i: usize) -> bool {
+        self.home.rows.get(self.row).is_some_and(|r| r.see_more.is_some() && i == r.elems.len())
+    }
+
     fn facts<'a>(&self, i: usize) -> Option<plx_ui::tile::TileFacts<'a>>
     where
         's: 'a,
         'v: 'a,
     {
-        let item = self.item(i)?;
-        let home: &'s HomeScreen = self.home;
-        let keys = home.rows.get(self.row).filter(|_| self.deck())
-            .filter(|r| r.cards.get(i).is_some_and(|card| std::ptr::eq(&**card, item)))
-            .and_then(|r| r.deck.get(i));
-        Some(match keys {
-            Some(keys) => tile_facts::for_deck(item, keys),
-            None => tile_facts::of(item),
-        })
+        self.item(i).map(tile_facts::of)
     }
 }
 
 impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     fn more(&self) -> bool {
-        self.paging && self.home.hub(self.view, self.row).is_some_and(|hub| hub.more)
+        // A tiled row never pages (see `update_grid`): the tile is its door.
+        self.paging
+            && self.home.rows.get(self.row).is_some_and(|r| r.see_more.is_none())
+            && self.home.hub(self.view, self.row).is_some_and(|hub| hub.more)
     }
     fn page_epoch(&self) -> u32 {
         self.home.hub(self.view, self.row).map_or(0, |hub| hub.epoch)
@@ -4847,13 +6098,14 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     /// The placeholder rule is not the paging rule: a row that continues shows it whether or not
     /// focus is near the edge that asks.
     fn more_after(&self) -> bool {
-        self.home.hub(self.view, self.row).is_some_and(|hub| hub.more)
+        self.home.rows.get(self.row).is_some_and(|r| r.see_more.is_none())
+            && self.home.hub(self.view, self.row).is_some_and(|hub| hub.more)
     }
     fn more_before(&self) -> bool {
         self.home.hub(self.view, self.row).is_some_and(|hub| hub.offset > 0)
     }
     fn len(&self) -> usize {
-        self.home.rows.get(self.row).map_or(0, |r| r.elems.len())
+        self.home.rows.get(self.row).map_or(0, |r| r.row_len())
     }
 
     /// The window's server offset plus the card's place in it.
@@ -4862,20 +6114,25 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     }
 
     fn elem(&self, i: usize) -> u32 {
-        self.home.rows.get(self.row).and_then(|r| r.elems.get(i)).copied().unwrap_or_default()
+        self.home.rows.get(self.row).and_then(|r| r.elem_at_col(i)).unwrap_or_default()
     }
 
     fn index_of(&self, e: &u32) -> Option<usize> {
+        if self.home.rows.get(self.row).is_some_and(|r| r.see_more.is_some() && see_more_elem(r.group) == *e) {
+            return self.home.rows.get(self.row).map(|r| r.elems.len());
+        }
         self.home.item_col(self.row, *e)
     }
 
     /// The card's ratingKey: what a by-id press names to stay on the title it read.
     fn subject(&self, i: usize) -> Option<Cow<'_, str>> {
+        if self.is_tile(i) { return None; }
         self.item(i).map(|m| Cow::Borrowed(m.rk.as_str()))
     }
 
-    /// The item's own title: the Continue Watching deck draws no label block under its stills.
+    /// The item's own title; the tile's is its label.
     fn a11y_title(&self, i: usize) -> Option<Cow<'_, str>> {
+        if self.is_tile(i) { return Some(Cow::Borrowed(SEE_MORE_LABEL)); }
         self.item(i).map(|m| Cow::Borrowed(m.title.as_str()))
     }
 
@@ -4885,10 +6142,14 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
         if self.home.snap.pos <= 0.5 && !self.home.holds_page(self.row) {
             return None;
         }
-        self.home.item_col(self.row, self.home.activation_elem(*e))
+        <Self as CardSource<H>>::index_of(self, &self.home.activation_elem(*e))
     }
 
     fn art(&self, i: usize) -> Art<'_> {
+        if self.is_tile(i) {
+            // The plate the overlay paints the tile's face on, at the row's poster size.
+            return Art::Poster(None);
+        }
         if self.live() {
             if let Some(ch) = self.channel(i) {
                 return Art::Channel { sid: ch.sid.raw(), logo: &ch.thumb, number: &ch.vcn, name: &ch.name };
@@ -4899,15 +6160,13 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
             }
             return Art::Poster(None);
         }
-        let facts = self.facts(i);
-        if self.deck() { Art::Still(facts) } else { Art::Poster(facts) }
+        Art::Poster(self.facts(i))
     }
 
-    /// The Continue Watching still carries no label block under it: its footer is drawn ON the
-    /// tile ([`Self::overlay`]).
+    /// A poster's label block; Continue Watching's carries its progress state line
+    /// (`shelf_label`'s `is_continue`, worded by `deck_policy`).
     fn label(&self, i: usize) -> ui_cards::TileLabel {
         let Some(item) = self.item(i) else { return ui_cards::TileLabel::default() };
-        if self.deck() { return ui_cards::TileLabel::default() }
         if self.live() {
             if let Some(ch) = self.channel(i) {
                 return crate::registry::captions::recent_channel_label(ch, self.wall);
@@ -4918,30 +6177,45 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
                 crate::registry::captions::live_label(item.summary.clone(), None)
             };
         }
-        crate::registry::captions::shelf_label(&self.home.caption_policy, item, false)
+        crate::registry::captions::shelf_label(&self.home.caption_policy, item, self.deck())
     }
 
-    /// A poster wears the resume bar through the shelf; a still draws its own in its footer and
-    /// Live TV channel plates carry no progress bar.
+    /// A poster wears the resume bar through the shelf; Live TV channel plates carry none.
     fn progress(&self, i: usize) -> Option<f32> {
-        if self.deck() || self.live() { return None }
+        if self.live() { return None }
         self.item(i).and_then(PmsMovie::resume_frac)
-    }
-
-    /// The deck's still carries its one-line footer BELOW the art, with no scrim behind it
-    /// (`tile_facts::deck_overlay`; the backdrop darkens to near-black under it,
-    /// [`HomeScreen::shelf_fade`]): the status text and bar, and on the focused card the cue for what OK does (a play glyph while the
-    /// Playback setting says OK plays, an info glyph while it opens the page), opening with the
-    /// card's own focus pop (`Tile::pop`).
-    fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
-        if !self.deck() { return }
-        let Some(facts) = self.facts(i) else { return };
-        crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.home.deck_press);
     }
 
     /// A card has landed once it has a rating key; the ring's placeholder slot is an empty movie.
     fn loaded(&self, i: usize) -> bool {
-        self.item(i).is_some_and(|item| !item.rk.is_empty())
+        self.is_tile(i) || self.item(i).is_some_and(|item| !item.rk.is_empty())
+    }
+
+    /// The tile holds no item menu: a hold on it is inert.
+    fn holdable(&self, i: usize) -> bool {
+        !self.is_tile(i)
+    }
+
+    /// The "Xem thêm" tile's face: a panel plate at the card's own rect and radius, a big
+    /// "+" over the label, centred — the same size as every poster in the row.
+    fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, _measure: &dyn Measure) {
+        if !self.is_tile(i) {
+            return;
+        }
+        let rect = tile.rect;
+        p.rrect(rect, tile.radius, tile.radius, theme::SURFACE_PANEL);
+        // A big "+" over the label, centred as one block.
+        let glyph = (rect.w * 0.30).min(76.0);
+        let bar = (glyph * 0.16).max(6.0);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5 - glyph * 0.5 - theme::space::SM;
+        p.rrect(Rect::new(cx - glyph * 0.5, cy - bar * 0.5, glyph, bar), bar * 0.5, bar * 0.5, theme::TEXT_PRIMARY);
+        p.rrect(Rect::new(cx - bar * 0.5, cy - glyph * 0.5, bar, glyph), bar * 0.5, bar * 0.5, theme::TEXT_PRIMARY);
+        if let Ok(text) = std::ffi::CString::new(SEE_MORE_LABEL) {
+            plx_ui::label::Label::new(text.as_ptr(), theme::size::BODY, theme::TEXT_PRIMARY).bold()
+                .h(plx_ui::label::HAlign::Center)
+                .draw(p, Rect::new(rect.x, rect.y + rect.h * 0.5, rect.w, theme::size::BODY as f32 * 1.6));
+        }
     }
 
     fn hover(&self, _i: usize) -> Hover {

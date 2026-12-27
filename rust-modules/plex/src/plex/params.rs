@@ -295,6 +295,12 @@ pub struct SectionQuery<'a> {
     /// `includeMeta=1` — the response's `Meta.Type[]` carries the section's full server-driven
     /// Sort/Filter menus; request it on the first page of a section, skip on later pages.
     pub include_meta: bool,
+    /// `None` for the flat `/all` listing. `Some(parent)` asks the folder endpoint instead
+    /// (`GET /library/sections/{k}/folder`): the section's folders and the items directly in
+    /// them, as on disk. Without `parent` it lists the root; a folder row's key carries the
+    /// `parent` value that opens it (not a ratingKey). Sort, filters and `include_meta` do
+    /// not apply there and are not sent.
+    pub folder_parent: Option<Option<&'a str>>,
 }
 
 /// Server-side stream selection for a part (`PUT /library/parts/{id}`) — the transcoder

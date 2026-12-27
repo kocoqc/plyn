@@ -791,16 +791,19 @@ seconds on the primary button instead of the legacy ten-second clock.
   More row (`toggle_stats`, the Options switch) never folds. Reachability can therefore never fail except
   by R1; lint lists the folded commands as information. A section only a fold row opens is compiled like any
   other (the compiler's walk adds the state the row reaches, `explore_with_folds`; the rules' own graph above does
-  not), so it opens, travels and closes as from a tab.
+  not), so it opens, travels and closes as from a tab. A section opener is judged on the rules' graph (a fold
+  row cannot make its own section look placed), while every other command is judged with the fold-opened states
+  included: a command inside a section More opens is reachable through that row and does not fold beside it.
 - R3. A `toggle_section {section: s}` control implies a band with `when: panel.s` (lint error otherwise: an
   opener with nothing to open); a section band with no opener is reachable through the fold.
 - R4. Both Up Next buttons are placed in `layout.up_next`, the countdown presentation sits on or in
   `play_next`'s rect and is never absent while running (an auto-advance the viewer cannot see coming is the
   failure).
-- Classic passes as it is: it places previous, next, subtitles, audio and more in the root; its tab pills
-  carry `toggle_section` in every state; its Info section places `from_beginning` and `go_to_detail`. Its
-  modal sections hide the row, and BACK returns to compact (F18); its stand-ins replace the discs and the
-  slot returns to Discs. Nothing folds.
+- Classic passes as it is: it places previous, next, subtitles, audio and more in the root; its Chapters pill
+  carries `toggle_section` whenever chapters exist; its Info section places `from_beginning` and
+  `go_to_detail`. Its modal sections hide the row, and BACK returns to compact (F18); its stand-ins replace
+  the discs and the slot returns to Discs. Only Info folds: classic draws no Info pill, so More's root lists
+  it, and its two actions are reached inside the page that row opens.
 - The reference passes: it places everything but `open_tracks {tab: audio}`, which it reaches anyway because
   the track menu holds both tabs (F15): the fold treats `open_tracks` as ONE command whose tab is an opening
   address, so it folds only when neither tab is placed. `from_beginning` and `go_to_detail` fold into More.
@@ -1328,12 +1331,12 @@ at 768 and the title at 802.
 | Chrome fade | title, row and tabs on `pc = p.alpha(chrome_a)`; bar, clocks and preview on `p` (`:2075-2081`, `:2146-2160`) | bands `top` and `tabs` default `fades`; `bar` `steady` |
 | Playbar | `SB_Y` 882, 8 tall (`:474-475`); primary fill, tick knob, clocks follow the head, state glyph (F37) | `playbar` with the four keys the table requires (`fill` `TEXT_PRIMARY`, `track` `RAIL_TRACK`, `thickness` 8, `clock_size` `CAPTION`, `draw_playbar`) and `end_time_width: 320`, with the rest at their defaults |
 | Grab band | `scrub_hit_rect` = `(SB_X, SCR_H - 270, sb_w, 160)` (`:1405-1407`) | `playbar.grab` defaults 72 / 80 |
-| Tabs | Info, then Chapters only with chapters (`tab_labels`, `:1430-1435`); `SM` apart from `SB_X` (`:1457-1459`); selected while open (`hud_tab_state`, `:1587-1590`); drawn in every state, outside `if transport` (`:2160`); `BTN_S` tall at `tab_y()` 949 (`:1440-1442`, `:2174-2176`) | band `tabs` with no `when`, `gap_before: 7` (`tab_y()` 949 less the bar cell's foot, 882 + 60: the cell holds the clocks' line); `toggle_section` pills of `size: 64`, Chapters `when: chapters.present`; the selected-face rule |
+| Tabs | Info, then Chapters only with chapters (`tab_labels`, `:1430-1435`); `SM` apart from `SB_X` (`:1457-1459`); selected while open (`hud_tab_state`, `:1587-1590`); drawn in every state, outside `if transport` (`:2160`); `BTN_S` tall at `tab_y()` 949 (`:1440-1442`, `:2174-2176`) | band `tabs` with no `when`, laid out BEFORE the section bands so the Chapters pill stands above the open page (compact it still sits at `tab_y()` 949: `gap_before: 7`, 949 less the bar cell's foot, 882 + 60, the cell holding the clocks' line; keyed to 0 while a section is open, when it is the block's first band); `toggle_section` pills of `size: 64`, Chapters `when: chapters.present`; the selected-face rule |
 | Up Next | the app-drawn column (`up_next.rs:194-200`, `:226-266`, `:290-330`), the primary floored at `ctrl_row_w` (`player_hud.rs:717-719`) | `up_next {replaces: [row], band: top, align: end, still, caption, countdown: fill_sweep}`; inside app-owned |
 | Skip | `ctrl_slot` of its own label (`skip_pill.rs:75-77`) | the Skip rule (Package format) |
 | Sections | modal; title, bar and row hidden while open (F2) | `sections: modal`; `when: "!sections"` on `top` and `bar` |
-| Chapters strip | 288 x 162 at `CH_TOP` 684, gap 24, radius 10, ring 2.5; name 26 below the card, time 34 below the name, both at the card's left; cards past `SAFE` culled at the screen edge; an empty name draws "Chapter N" | band `chapters`, `when: panel.chapters`: `strip {card_w: 288, card_h: 162, gap: 24, radius: 10, focus: ring, label_align: leading, below_gap: 26, below: [item.title LABEL bold leading 34, item.start CAPTION]}`; the tabs band's `gap_before` keyed on `panel.chapters` so the card top stays 684 (the fixture's value, 42 = 949 - 684 - (162 + 26 + 34 + 1): `item.start` carries `leading: 1`, the smallest leading, as the stand-in for `chapters_panel::label_ys`'s zero-height origin, because a one-line text's box is its measurer's line height and no gap lands the top on 684 for the fixture, the shipped and the television's measure at once); scroll and marquee per D11 |
-| Info card | ground x 80, w 1760, h 236, top `SCR_H - 176 - 236` = 668, pad 28 (`info_panel.rs:581-588`); still radius 16 (`:216`); text 34 from the still and from the buttons (`:252-255`); title to synopsis 6, tags `before(12)` (`:436-446`); synopsis `leading(29)` (`:386-389`); buttons a column 70 tall, 16 apart, centred, width max(352, widest of all three labels) (`:594-608`), right edge 1812 inside `SAFE`'s 1824 | band `info`, `when: panel.info`: `rect {bleed: 16, pad: 28, h: 236, gap: 34, ink: PANEL_TOP, radius: 28}` holding `image info.still` 320 x 180 radius 16; a `vstack {gap: 6, w: fill, valign: center}` of the title (`max_lines: 1`), the synopsis (`leading: 29`, `max_lines: 2`) and `facts` with `gap_before: 12` (`order: [genres, year, duration]`, `genres_max: 2`, `bold: true`, `ink: TEXT_PRIMARY`, `playback_fact: true`, `badges: [content_rating, audio_format, cc, sdh, ad]`); `actions {axis: column, gap: 16, item_h: 70, min_w: 352, items: [from_beginning, go_to_detail]}`, `align: end`, `valign: center`; the tabs band's `gap_before` 45 under `panel.info` (949 - 904) |
+| Chapters strip | 288 x 162 at `CH_TOP` 684, gap 24, radius 10, ring 2.5; name 26 below the card, time 34 below the name, both at the card's left; cards past `SAFE` culled at the screen edge; an empty name draws "Chapter N" | band `chapters`, `when: panel.chapters`: `strip {card_w: 288, card_h: 162, gap: 24, radius: 10, focus: ring, label_align: leading, below_gap: 26, below: [item.title LABEL bold leading 34, item.start CAPTION]}`; the band's `gap_before: 42` under the Chapters pill (pill top 684, card top 790, the strip's foot keeping the pill's old foot 1013; 42 = 949 - 684 - (162 + 26 + 34 + 1) as before: `item.start` carries `leading: 1`, the smallest leading, as the stand-in for `chapters_panel::label_ys`'s zero-height origin, because a one-line text's box is its measurer's line height and no gap lands the top on one number for the fixture, the shipped and the television's measure at once); scroll and marquee per D11 |
+| Info card | ground x 80, w 1760, h 236, top `SCR_H - 176 - 236` = 668, pad 28 (`info_panel.rs:581-588`); still radius 16 (`:216`); text 34 from the still and from the buttons (`:252-255`); title to synopsis 6, tags `before(12)` (`:436-446`); synopsis `leading(29)` (`:386-389`); buttons a column 70 tall, 16 apart, centred, width max(352, widest of all three labels) (`:594-608`), right edge 1812 inside `SAFE`'s 1824 | band `info`, `when: panel.info`: `rect {bleed: 16, pad: 28, h: 236, gap: 34, ink: PANEL_TOP, radius: 28}` holding `image info.still` 320 x 180 radius 16; a `vstack {gap: 6, w: fill, valign: center}` of the title (`max_lines: 1`), the synopsis (`leading: 29`, `max_lines: 2`) and `facts` with `gap_before: 12` (`order: [genres, year, duration]`, `genres_max: 2`, `bold: true`, `ink: TEXT_PRIMARY`, `playback_fact: true`, `badges: [content_rating, audio_format, cc, sdh, ad]`); `actions {axis: column, gap: 16, item_h: 70, min_w: 352, items: [from_beginning, go_to_detail]}`, `align: end`, `valign: center`; the band's `gap_before: 45` under the tabs band (949 - 904 as before, now between the pill and the card: card top 777 with chapters, 713 without a pill to draw) |
 | Captions | ceiling 780 whenever the HUD is up and no section is open (F28); with one open, the limit is `min(P, S - 12)` (section "Captions clear of an open section") | `band: "controls"`, interactive rects only: 792 - 12 in every slot |
 
 ## Invariants
@@ -1449,19 +1452,21 @@ at 57-59, the bursts below). PR8's strip runs had no chapter thumbnails and drew
 | pair | class | package, state, slot, language | GPU_ACTIVE (M cycles a frame) | draw ops | glyph runs | texture bytes | blended px |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 | compact | reference, an episode, Discs, en | 3.72 | **13** | 4 | 102912 | 838253 |
-| 2 | compact | classic, an episode, Up Next, nl | 5.44 | 10 | **9** | **256120** | 978752 |
-| 3 | compact | classic, an episode, Up Next, pl | 5.50 | 10 | 9 | 215064 | **985088** |
+| 2 | compact | classic, an episode, Up Next, nl | 5.44 | 9 | **8** | **256120** | 972544 |
+| 3 | compact | classic, an episode, Up Next, pl | 5.50 | 9 | 8 | 215064 | **973056** |
 | 4 | one section | reference Chapters, an episode, Discs, en (ten strip cards, walked to a scrolled rest) | 5.15 | **55** | **25** | 963712 | 1274323 |
-| 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, walked to a scrolled rest) | 5.18 | 25 | 16 | **1306368** | 919296 |
-| 6 | one section | classic Info, an episode, Discs, be | 7.02 | 10 | 14 | 230400 | **1395492** |
+| 5 | one section | classic Chapters, an episode, Discs, en (seven strip cards, walked to a scrolled rest) | 5.18 | 24 | 15 | **1306368** | 913088 |
+| 6 | one section | classic Info, an episode, Discs, be | 7.02 | 9 | 13 | 230400 | **1386084** |
 | 7 | two sections | reference Chapters and Info, an episode, Discs, en (ten strip cards, walked to a scrolled rest) | 5.17 | **62** | **32** | **970944** | **1592851** |
 
 The bold figure is a class's ceiling in that term and the pair it came from (the count of draw ops and glyph runs
 does not move with the language: every language ties). Classic's Chapters has no discs while a section is open (its
 transport bands are `when: "!sections"`), so its texture bytes are the seven cards alone. PR8's other runs stand, in
-English, and are under every ceiling (none draws a strip): classic's film with chapters (4.33; 9, 6, 49152, 945408),
-classic's episode with no chapters (4.17; 10, 5, 81920, 942912), the reference's film (3.73; 11, 4, 81280, 838253) and
-classic's Info on a film (6.84; 10, 14, 230400, 1383936). Pair 6 is the heaviest state measured on the television. The class is
+English, and are under every ceiling (none draws a strip): classic's film with chapters (4.33; 8, 5, 49152, 939200),
+classic's episode with no chapters (4.17; 9, 4, 81920, 936704), the reference's film (3.73; 11, 4, 81280, 838253) and
+classic's Info on a film (6.84; 9, 13, 230400, 1377728). Classic's costs are recomputed since its Info pill folded
+into More; the GPU figures were measured with the pill drawn, so each classic state now costs strictly less than
+the frame the television ran. Pair 6 is the heaviest state measured on the television. The class is
 the number of open sections; the slot (Discs, Up Next, Skip) never changes it. Not every one of the 330 rows was run: a
 row is admitted because it costs no more in each term than the states that were. The terms are the compiler's
 accounting, not the GPU's, so a package under every term can still read more GPU_ACTIVE than a measured state; PR12

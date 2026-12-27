@@ -426,7 +426,7 @@ mod tests {
         );
         assert_eq!(viewport, Viewport { x: 0, y: 0, width: 1920, height: 1080 });
         assert_eq!(storage, (1920, 1080));
-        let (viewport, storage) = frame_geometry(ass::Origin::Authored, video, (3840, 1600));
+        let (viewport, storage) = frame_geometry(ass::Origin::Authored { force_bottom: false }, video, (3840, 1600));
         assert_eq!((viewport, storage), (video, (3840, 1600)));
     }
 
@@ -562,7 +562,7 @@ mod tests {
         let regions = [line_at(style, 0), (100, 48), line_at(style, 12)];
         for aligns in [BOTTOM, TOP_AND_BOTTOM, ass::AlignSet::default()] {
             assert_eq!(
-                dys_of(ass::Origin::Authored, true, &regions, aligns),
+                dys_of(ass::Origin::Authored { force_bottom: false }, true, &regions, aligns),
                 [0.0, 0.0, 0.0]
             );
         }

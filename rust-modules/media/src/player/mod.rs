@@ -2567,8 +2567,8 @@ pub(crate) fn subtitle_offset_ns() -> i64 {
 /// remux delta); the screen subtracts the viewer's offset from both positions itself.
 ///
 /// The sidecar holds its whole file, so any offset in its range is exact there. An EMBEDDED track
-/// only has the cues the demuxer has read, which is why [`subtitle_offset_range_ms`] gives it no
-/// advance at all. A delay is served from retained cues, but a seek can leave embedded text and
+/// only has the cues the demuxer has read, so an advance is served from its read-ahead and a cue
+/// not read yet appears when it arrives. A delay is served from retained cues, but a seek can leave embedded text and
 /// image stores without the required history: the demuxer restarts at the target, not before it.
 /// Embedded ASS retains known events across an in-place seek, so buffered delayed cues remain
 /// available. A full pipeline reload, including a native audio-track switch
@@ -2671,9 +2671,11 @@ fn subtitle_floor_for(position_ns: i64, seeking: bool, target_ns: i64) -> i64 {
 /// served at once (`subtitle_floor_ns`, and the image store's eviction order in
 /// [`push_subtitle_bitmap`]).
 pub const SUBTITLE_OFFSET_LATEST_MS: i64 = 60_000;
-/// The earliest a SIDECAR goes. Its whole file is in memory (`sidecar`), so an advance is exactly
-/// as servable as a delay.
-pub const SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS: i64 = -60_000;
+/// The earliest the offset goes, for every kind of track: symmetric with the latest, so the
+/// Timing capsule steps through zero into "earlier" on embedded tracks too (user report
+/// 2026-12-15). A sidecar's whole file is in memory, so its advance is exact; an embedded
+/// track's advance reads the demuxer's read-ahead.
+pub const SUBTITLE_OFFSET_EARLIEST_MS: i64 = -60_000;
 /// The Timing capsule's step (plan `subtitle-menu-capsule` §4), read by `appkit::timing_capsule` on
 /// every LEFT/RIGHT `Down`; the Subtitles menu's own Timing row no longer steps anything itself,
 /// it only opens the capsule (`appkit::track_menu::TrackOk::OpenTiming`).
@@ -2687,18 +2689,14 @@ pub const SUBTITLE_OFFSET_FAST_STEP_MS: i64 = 500;
 /// player's clamp ([`set_subtitle_offset`]) both call, so the menu can never offer a step the
 /// player refuses.
 ///
-/// A sidecar gets -60..=+60 s. An EMBEDDED track (text or image) gets 0..=+60 s, a delay only:
-/// an advance needs cues the demuxer has not read yet, and an embedded track's packets ride the
-/// same byte-bounded A/V queues as the picture (`engine::AQ_VIDEO_BYTES`, 10 MiB — about 2 s of
-/// a 40 Mbit/s remux), so an advance would find nothing to draw. Off counts as embedded; the
-/// offset is 0 there anyway (a track change resets it).
+/// Every track gets -60..=+60 s. An EMBEDDED track's advance is bounded in practice by the
+/// demuxer's read-ahead (its packets ride the same byte-bounded A/V queues as the picture,
+/// `engine::AQ_VIDEO_BYTES`, 10 MiB — about 2 s of a 40 Mbit/s remux): a cue further ahead than
+/// that is not in the store yet and appears when the demuxer reaches it, which is the graceful
+/// shape a viewer stepping a few hundred milliseconds earlier never meets. Withholding the
+/// advance entirely read as a broken control (user report 2026-12-15).
 pub fn subtitle_offset_range_ms() -> (i64, i64) {
-    offset_range_for(sidecar::selected())
-}
-
-fn offset_range_for(sidecar: bool) -> (i64, i64) {
-    let earliest = if sidecar { SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS } else { 0 };
-    (earliest, SUBTITLE_OFFSET_LATEST_MS)
+    (SUBTITLE_OFFSET_EARLIEST_MS, SUBTITLE_OFFSET_LATEST_MS)
 }
 
 fn clamp_subtitle_offset_ms(offset_ms: i64) -> i32 {
@@ -2770,7 +2768,7 @@ pub fn set_subtitle_offset(offset_ms: i64) {
 /// allows an advance, among them — so this holds it to the WIDEST range, and the landing narrows it
 /// with [`reclamp_subtitle_offset`].
 pub fn restore_subtitle_offset(offset_ms: i64) {
-    let clamped = offset_ms.clamp(SUBTITLE_OFFSET_EARLIEST_SIDECAR_MS, SUBTITLE_OFFSET_LATEST_MS);
+    let clamped = offset_ms.clamp(SUBTITLE_OFFSET_EARLIEST_MS, SUBTITLE_OFFSET_LATEST_MS);
     SUBTITLE_OFFSET_MS.store(clamped as i32, Relaxed);
 }
 
@@ -4968,7 +4966,6 @@ mod tests {
         set_subtitle_offset(1_000);
         assert_eq!(subtitle_clock_ns(5 * SEC), 4 * SEC, "a positive offset delays the caption");
 
-        // only a sidecar takes an advance (`subtitle_offset_range_ms`)
         sidecar::select_without_fetch_for_test(42);
         set_subtitle_offset(-1_000);
         assert_eq!(subtitle_clock_ns(5 * SEC), 6 * SEC, "a negative one advances it");
@@ -5105,32 +5102,33 @@ mod tests {
         set_subtitle_offset(0);
     }
 
-    /// **An advance is offered only where it can be served.** A sidecar holds its whole file, so
-    /// it takes 60 s either way; an EMBEDDED track's cues arrive through the byte-bounded A/V
-    /// queues (about 2 s ahead of the playhead at a high bitrate), so it takes a delay only. The
-    /// clamp follows whichever kind is selected, including a negative offset left from a sidecar.
+    /// **The offset range is symmetric for every track** (user report 2026-12-15: the timing
+    /// capsule offered no negative values on an embedded track). A sidecar holds its whole
+    /// file, so its advance is exact; an EMBEDDED track's advance is served from whatever cues
+    /// the demuxer has already read ahead, and a cue not read yet simply appears when it
+    /// arrives — the same graceful shape as a delay after a seek. Both clamp at ±60 s.
     #[test]
-    fn an_embedded_track_takes_no_advance_and_a_sidecar_takes_sixty_seconds() {
+    fn every_track_takes_sixty_seconds_either_way() {
         let _g = plx_base::testlock::serial();
         sidecar::reset();
-        set_subtitle_offset(-1_000);
-        assert_eq!(subtitle_offset_ms(), 0, "an embedded track (or Off) takes no advance");
+        assert_eq!(subtitle_offset_range_ms(), (-60_000, 60_000), "embedded range is symmetric");
+        set_subtitle_offset(-100);
+        assert_eq!(subtitle_offset_ms(), -100, "stepping down from 0 reaches negative");
+        set_subtitle_offset(i64::MIN);
+        assert_eq!(subtitle_offset_ms(), -60_000, "and clamps at -60 s");
         set_subtitle_offset(70_000);
-        assert_eq!(subtitle_offset_ms(), 60_000, "an embedded track still clamps at the new ceiling");
+        assert_eq!(subtitle_offset_ms(), 60_000, "an embedded track still clamps at the ceiling");
 
         sidecar::select_without_fetch_for_test(42);
+        assert_eq!(subtitle_offset_range_ms(), (-60_000, 60_000));
         set_subtitle_offset(-60_000);
         assert_eq!(subtitle_offset_ms(), -60_000, "a sidecar advances 60 s");
-        set_subtitle_offset(i64::MIN);
-        assert_eq!(subtitle_offset_ms(), -60_000);
         set_subtitle_offset(i64::MAX);
         assert_eq!(subtitle_offset_ms(), 60_000);
 
-        // the kind decides, not the value's history: the same request on an embedded track is 0
-        set_subtitle_offset(-2_000);
         sidecar::deselect();
         set_subtitle_offset(-2_000);
-        assert_eq!(subtitle_offset_ms(), 0, "a negative offset never reaches an embedded track");
+        assert_eq!(subtitle_offset_ms(), -2_000, "a negative offset reaches an embedded track too");
         set_subtitle_offset(0);
         sidecar::reset();
     }

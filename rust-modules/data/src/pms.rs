@@ -2760,7 +2760,7 @@ fn enrich_cards(c: &plx_plex::plex::Client, sid: ServerId, build: &mut SourceBui
     }
 }
 
-fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)], sorts: &[(i64, String)]) -> Option<SourceBuild> {
+fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, String)], sorts: &[(i64, String)], enrich: bool) -> Option<SourceBuild> {
     let (build, cw, vietnam, library_rows) = std::thread::scope(|s| {
         let cw = plx_base::task::beside(s, "hubs-deck", move || c.continue_watching(HUB_FETCH_COUNT));
         let vietnam = plx_base::task::beside(s, "hubs-vietnam", move || fetch_vietnamese(c, sid));
@@ -2784,7 +2784,7 @@ fn fetch_source(c: &plx_plex::plex::Client, sid: ServerId, held: &[(String, Stri
         build.shelves.insert(0, shelf);
     }
     with_lookahead(&mut build, sid, |start, size| c.continue_watching_page(start as i64, size as i64));
-    enrich_cards(c, sid, &mut build);
+    if enrich { enrich_cards(c, sid, &mut build); }
     Some(build)
 }
 
@@ -3614,7 +3614,11 @@ impl HubRequest {
 
     /// The request's IO body: read the server through `client`, which is the registry's object for
     /// [`HubRequest::server`]'s key. `None` is a failed read, never "the server returned nothing".
-    fn fetch(&self, client: &'static plx_plex::plex::Client) -> Option<SourceBuild> {
+    /// `enrich: false` is the early half of a two-phase full fetch: the build is
+    /// complete but its cards carry no enriched facts yet, so Home can publish
+    /// the list first and the enriched landing follows (owner, 2026-12-21:
+    /// opening the app took 5-7s, most of it up to 384 metadata reads).
+    fn fetch(&self, client: &'static plx_plex::plex::Client, enrich: bool) -> Option<SourceBuild> {
         match &self.page {
             Some(page) if page.id == DECK_ID => {
                 let (mut lane, hidden) = self.lane.clone()?;
@@ -3643,7 +3647,7 @@ impl HubRequest {
                 Some(build)
             }
             None => {
-                let mut build = fetch_source(client, self.sid, &self.held, &self.sorts)?;
+                let mut build = fetch_source(client, self.sid, &self.held, &self.sorts, enrich)?;
                 if let Some((old, hidden)) = &self.lane {
                     // A deck that has moved stays where it is: the lane is read again at its own
                     // offsets, which also brings the progress of its cards up to date.
@@ -3671,7 +3675,7 @@ impl HubRequest {
                 // listing rows again; enrich what they brought in.
                 // Cards fetch_source already enriched carry
                 // `ratings_fetched`, so they are not refetched.
-                enrich_cards(client, self.sid, &mut build);
+                if enrich { enrich_cards(client, self.sid, &mut build); }
                 Some(build)
             },
         }
@@ -3679,10 +3683,15 @@ impl HubRequest {
 
     /// The request's answer. `client` is the object [`HubRequest::fetch`] read through; the landing
     /// carries the logical identity the step decided on (`key`), which is what a recording writes.
-    fn complete(self, client: &'static plx_plex::plex::Client, build: Option<SourceBuild>) -> Landing {
+    fn complete(&self, client: &'static plx_plex::plex::Client, build: Option<SourceBuild>) -> Landing {
+        self.complete_partial(client, build, false)
+    }
+
+    fn complete_partial(&self, client: &'static plx_plex::plex::Client, build: Option<SourceBuild>,
+        partial: bool) -> Landing {
         Landing { gen: self.gen, seq: self.seq, sid: self.sid,
             client: Some(LandingClient { instance: self.key.instance, resource: client }),
-            token_gen: self.key.token, build }
+            token_gen: self.key.token, build, partial }
     }
 }
 
@@ -3706,7 +3715,7 @@ impl HubRequest {
     }
 
     /// TEST ONLY: [`HubRequest::fetch`] through that client.
-    fn fetch_for_test(&self) -> Option<SourceBuild> { self.fetch(self.client_for_test()) }
+    fn fetch_for_test(&self) -> Option<SourceBuild> { self.fetch(self.client_for_test(), true) }
 
     /// TEST ONLY: [`HubRequest::complete`] as the runner completes it, through that client.
     fn complete_for_test(self, build: Option<SourceBuild>) -> Landing {
@@ -3733,6 +3742,10 @@ pub struct Landing {
     client: Option<LandingClient>,
     token_gen: u32,
     build: Option<SourceBuild>,
+    /// The early half of a two-phase full fetch: a complete build whose cards
+    /// are not enriched yet. The enriched landing for the same seq follows;
+    /// until it lands the source stays in flight.
+    partial: bool,
 }
 impl Landing {
     pub fn request_id(&self) -> u32 { self.seq }
@@ -4343,7 +4356,26 @@ impl Port<Landing> for HubsPort {
 /// failure), so the claim is always released by the take of its answer.
 pub fn finish_hubs_job(job: Job<HubRequest>, client: &'static plx_plex::plex::Client, port: &HubsPort) {
     let Job { addr, req } = job;
-    let build = catch_unwind(std::panic::AssertUnwindSafe(|| req.fetch(client))).ok().flatten();
+    // A full fetch answers twice: the unenriched build first, so Home shows
+    // the list at once, then the same build enriched. The extra claim keeps
+    // `owed` honest for both landings. Page reads stay single-phase: their
+    // build is one row, and a partial landing would land as the whole source.
+    if req.page.is_none() {
+        let early = catch_unwind(std::panic::AssertUnwindSafe(|| req.fetch(client, false)))
+            .ok().flatten();
+        if let Some(mut build) = early {
+            port.claim();
+            port.done(addr, req.complete_partial(client, Some(build.clone()), true));
+            let _ = catch_unwind(std::panic::AssertUnwindSafe(|| {
+                enrich_cards(client, req.sid, &mut build);
+            }));
+            port.done(addr, req.complete(client, Some(build)));
+            return;
+        }
+        port.done(addr, req.complete(client, None));
+        return;
+    }
+    let build = catch_unwind(std::panic::AssertUnwindSafe(|| req.fetch(client, true))).ok().flatten();
     // Outside the panic guard: every launched fetch answers, including a panicking one.
     port.done(addr, req.complete(client, build));
 }
@@ -4693,8 +4725,13 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
             }
             continue;
         }
-        s.fetching = false;
-        if std::mem::take(&mut s.quiet) {
+        // A partial landing is not the fetch's end: the enriched landing for
+        // the same seq is still out, so the source stays in flight and a
+        // quiet read stays quiet (its early build stages, the final restages).
+        s.fetching = l.partial;
+        let quiet = s.quiet;
+        if !l.partial { s.quiet = false; }
+        if quiet {
             // a quiet read stages its answer and publishes nothing; a failure is not a failed source
             match l.build {
                 Some(mut b) => {
@@ -4987,7 +5024,7 @@ pub fn queue_test_landing(state: &PmsState, adapter: &PmsAdapter, items: Option<
     let seq = source.seq;
     let landing = Landing {
         gen: state.hub_gen, seq, sid: source.sid,
-        client: None, token_gen: 0, build: items.map(build_test),
+        client: None, token_gen: 0, build: items.map(build_test), partial: false,
     };
     adapter.results.lock().unwrap_or_else(|e| e.into_inner()).push(landing);
     seq

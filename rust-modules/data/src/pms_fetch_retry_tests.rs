@@ -301,7 +301,7 @@ fn a_stale_or_superseded_landing_is_dropped_whole() {
             sid: s0,
             client: None,
             token_gen: 0,
-            build: Some(build_test(9)),
+            build: Some(build_test(9)), partial: false,
         });
         r.push(Landing {
             gen: cur,
@@ -309,7 +309,7 @@ fn a_stale_or_superseded_landing_is_dropped_whole() {
             sid: s0,
             client: None,
             token_gen: 0,
-            build: Some(build_test(7)),
+            build: Some(build_test(7)), partial: false,
         });
     }
     pump(&mut o.state, &o.adapter, 0.0);
@@ -357,5 +357,33 @@ fn home_hubs_over_forty_servers_are_fetched_four_at_a_time() {
     }
     assert_eq!(asked.len(), 40, "a wanted source was never asked");
     reset(&mut o.state, &o.adapter);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn a_partial_landing_publishes_first_and_the_final_replaces_it() {
+    let _g = plx_base::testlock::serial();
+    let mut o = Owner::default();
+    plx_plex::plex::reset_servers_for_test();
+    let mut s = src(0, "", HubState::Loading, None);
+    s.fetching = true;
+    seed(&mut o.state, vec![s]);
+    let push = |o: &Owner, items: usize, partial: bool| {
+        o.adapter.results.lock().unwrap_or_else(|e| e.into_inner()).push(Landing {
+            gen: o.state.hub_gen, seq: o.state.srcs[0].seq, sid: sid(0),
+            client: None, token_gen: 0, build: Some(build_test(items)), partial,
+        });
+    };
+    // Early, unenriched: the list is published while the fetch stays out.
+    push(&o, 2, true);
+    pump(&mut o.state, &o.adapter, 0.0);
+    assert_eq!(o.state.srcs[0].state, HubState::Ready);
+    assert!(o.state.srcs[0].fetching, "the enriched landing is still owed");
+    assert_eq!(o.state.srcs[0].last.as_ref().unwrap().shelves[0].items.len(), 2);
+    // Final, enriched: replaces the early build and ends the fetch.
+    push(&o, 3, false);
+    pump(&mut o.state, &o.adapter, 0.0);
+    assert!(!o.state.srcs[0].fetching);
+    assert_eq!(o.state.srcs[0].last.as_ref().unwrap().shelves[0].items.len(), 3);
     plx_plex::plex::reset_servers_for_test();
 }

@@ -257,7 +257,7 @@ pub struct FontFace {
 /// Inter Bold's cap height over its em (`1490 / 2048`): the cap height every face is sized to.
 pub const INTER_CAP_EM: f64 = 1490.0 / 2048.0;
 
-// The shipped alternative faces (`pkg/subfont-*-bold.ttf`, SIL OFL 1.1), read from their OS/2 and
+// The shipped alternative faces (`pkg/subfont-*.ttf`, SIL OFL 1.1), read from their OS/2 and
 // head tables; `text_style::tests::subtitle_face_metrics_match_the_shipped_files` reads the files.
 /// Arimo Bold (Arial's metrics): upm 2048, win 2136 + 797, cap height 1409.
 pub const ARIMO_WIN_EM: f64 = (2136.0 + 797.0) / 2048.0;
@@ -265,7 +265,7 @@ pub const ARIMO_CAP_EM: f64 = 1409.0 / 2048.0;
 /// Be Vietnam Pro Bold: upm 1000, win 1261 + 265, cap height 740.
 pub const BE_VIETNAM_PRO_WIN_EM: f64 = (1261.0 + 265.0) / 1000.0;
 pub const BE_VIETNAM_PRO_CAP_EM: f64 = 740.0 / 1000.0;
-/// Roboto Bold: upm 2048, win 1946 + 512, cap height 1456.
+/// Roboto Regular: upm 2048, win 1946 + 512, cap height 1456.
 pub const ROBOTO_WIN_EM: f64 = (1946.0 + 512.0) / 2048.0;
 pub const ROBOTO_CAP_EM: f64 = 1456.0 / 2048.0;
 /// Montserrat Bold: upm 1000, win 1109 + 453, cap height 700.
@@ -314,10 +314,11 @@ impl FontFace {
                 cap_em: BE_VIETNAM_PRO_CAP_EM,
                 drawn: Some(Drawn::named(&[], false, false)),
             },
+            // Regular weight, matching Stremio's subtitle default (Roboto, bold off).
             SubtitleFont::Roboto => FontFace {
                 family: "Roboto",
-                bold: true,
-                files: FaceFiles::Bundled(&["subfont-roboto-bold.ttf"]),
+                bold: false,
+                files: FaceFiles::Bundled(&["subfont-roboto-regular.ttf"]),
                 win_em: ROBOTO_WIN_EM,
                 cap_em: ROBOTO_CAP_EM,
                 drawn: Some(Drawn::named(&[], true, false)),

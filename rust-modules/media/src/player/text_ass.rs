@@ -617,10 +617,11 @@ pub fn header(style: &TextStyle) -> String {
     for (align, placed, margin_v) in style_margins(style) {
         h.push_str(&format!(
             "Style: {name},{family},{fs},{primary},{primary},{outline},&HFF000000,\
-             {bold},0,0,0,100,100,0,0,1,{outline_width},0,{placed},{margin},{margin},{margin_v},-1\n",
+             {bold},0,0,0,{scale_x},100,0,0,1,{outline_width},0,{placed},{margin},{margin},{margin_v},-1\n",
             name = style_name(align),
             family = face.family,
             bold = if face.bold { -1 } else { 0 },
+            scale_x = number(face.width_scale * 100.0),
             primary = text_style::primary_colour(style.tone),
             outline = text_style::outline_colour(style.outline_tone),
             outline_width = number(style.outline_width.units() as f64),

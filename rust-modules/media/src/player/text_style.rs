@@ -252,6 +252,8 @@ pub struct FontFace {
     /// `each_shipped_face_draws_the_letters_its_table_says`); `None` for the television's own, whose
     /// file differs by set and is read where it is ([`read_system_face`], [`Self::letters`]).
     pub drawn: Option<Drawn>,
+    /// Horizontal glyph stretch: Roboto draws 10% wider (Stremio's rounder look), others 1.0.
+    pub width_scale: f64,
 }
 
 /// Inter Bold's cap height over its em (`1490 / 2048`): the cap height every face is sized to.
@@ -287,6 +289,7 @@ impl FontFace {
                 cap_em: INTER_CAP_EM,
                 // the Noto faces were cut for exactly what Inter lacks
                 drawn: Some(Drawn::named(&[], true, false)),
+                width_scale: 1.0,
             },
             // The television's own UI typeface (`/usr/share/fonts`, webOS 4.x): one 500-weight face
             // whose family record reads "LG Display-Regular", drawn at its own weight. Measured on an
@@ -301,6 +304,7 @@ impl FontFace {
                 win_em: 1170.0 / 1000.0,
                 cap_em: 711.0 / 1000.0,
                 drawn: None,
+                width_scale: 1.0,
             },
             // Removed pick: a saved value is mapped to the default by the preference
             // reader; anything else reaching here draws the default face.
@@ -313,8 +317,10 @@ impl FontFace {
                 win_em: BE_VIETNAM_PRO_WIN_EM,
                 cap_em: BE_VIETNAM_PRO_CAP_EM,
                 drawn: Some(Drawn::named(&[], false, false)),
+                width_scale: 1.0,
             },
-            // Regular weight, matching Stremio's subtitle default (Roboto, bold off).
+            // Regular weight, matching Stremio's subtitle default (Roboto, bold off), drawn
+            // 10% wider: at natural width it reads narrower/taller than Stremio's rounder glyphs.
             SubtitleFont::Roboto => FontFace {
                 family: "Roboto",
                 bold: false,
@@ -322,6 +328,7 @@ impl FontFace {
                 win_em: ROBOTO_WIN_EM,
                 cap_em: ROBOTO_CAP_EM,
                 drawn: Some(Drawn::named(&[], true, false)),
+                width_scale: 1.10,
             },
             // Latin (Vietnamese included) and Cyrillic, no Greek: Greek falls back letter by letter.
             SubtitleFont::Montserrat => FontFace {
@@ -331,6 +338,7 @@ impl FontFace {
                 win_em: MONTSERRAT_WIN_EM,
                 cap_em: MONTSERRAT_CAP_EM,
                 drawn: Some(Drawn::named(&[], false, false)),
+                width_scale: 1.0,
             },
             // Latin (Vietnamese included) and Cyrillic, no Greek.
             SubtitleFont::Nunito => FontFace {
@@ -340,6 +348,7 @@ impl FontFace {
                 win_em: NUNITO_WIN_EM,
                 cap_em: NUNITO_CAP_EM,
                 drawn: Some(Drawn::named(&[], false, false)),
+                width_scale: 1.0,
             },
         }
     }

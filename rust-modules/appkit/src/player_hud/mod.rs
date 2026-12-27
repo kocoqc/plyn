@@ -166,7 +166,8 @@ pub fn draw_caption_sample(
             for (i, run) in runs.iter().enumerate() {
                 let base = lay.line_top(i) + CAPTION_TEXT_INSET
                     + (plx_media::player::text_style::INTER_BOLD_HHEA_ASCENT_EM * lay.face as f32).ceil();
-                let r = Rect::new(((SCR_W - run.w as f32) * 0.5).round(), base - run.ascent as f32, run.w as f32, run.h as f32);
+                let w = run.w as f32 * face.width_scale as f32;
+                let r = Rect::new(((SCR_W - w) * 0.5).round(), base - run.ascent as f32, w, run.h as f32);
                 // the outline (offset copies) then the caption in its tone, as the Inter draw does
                 for (dx, dy) in outline_offsets(outline_width) {
                     p.tex_premultiplied(run.tex, Rect::new(r.x + dx, r.y + dy, r.w, r.h), outline);
